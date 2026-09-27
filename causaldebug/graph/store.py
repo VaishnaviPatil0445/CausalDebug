@@ -66,7 +66,10 @@ class GraphStore:
         store.close()
     """
 
-    def __init__(self, db_path: Union[str, Path]) -> None:
+    def __init__(self, db_path: Optional[Union[str, Path]] = None) -> None:
+        if db_path is None:
+            from causaldebug import config
+            db_path = config.DB_PATH
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._con = sqlite3.connect(str(self.db_path), check_same_thread=False)
@@ -132,7 +135,7 @@ class GraphStore:
             return path
 
         elif ntype in ("error", "errors"):
-            eid   = data.get("error_id") or data.get("signature") or "unknown"
+            eid   = data.get("error_id") or data.get("id") or data.get("signature") or "unknown"
             sig   = data.get("signature") or eid
             stack = data.get("stack_trace") or data.get("error_text") or ""
             text  = data.get("error_text") or stack
@@ -157,7 +160,7 @@ class GraphStore:
             return eid
 
         elif ntype in ("rootcause", "root_cause", "root_causes"):
-            rcid = data.get("rc_id") or data.get("description") or "unknown"
+            rcid = data.get("rc_id") or data.get("id") or data.get("description") or "unknown"
             desc = data.get("description") or data.get("label") or rcid
             lbl  = data.get("label") or desc
             sid  = data.get("session_id", "default")
@@ -176,7 +179,7 @@ class GraphStore:
             return rcid
 
         elif ntype in ("fix", "fixes"):
-            fid   = data.get("fix_id") or "unknown"
+            fid   = data.get("fix_id") or data.get("id") or "unknown"
             diff  = data.get("diff") or data.get("diff_text") or ""
             sid   = data.get("session_id", "default")
             ts    = data.get("timestamp", now)
@@ -402,6 +405,33 @@ class GraphStore:
 
     def get_all_fixes(self) -> list[sqlite3.Row]:
         return self._con.execute("SELECT * FROM fixes").fetchall()
+
+    def get_all_edges(self) -> list[dict]:
+        rows = self._con.execute("SELECT * FROM edges").fetchall()
+        return [dict(r) for r in rows]
+
+    def get_all_nodes(self) -> list[dict]:
+        nodes = []
+        for table, ntype, id_col in [
+            ("root_causes", "RootCause", "rc_id"),
+            ("errors", "Error", "error_id"),
+            ("files", "File", "file_id"),
+            ("fixes", "Fix", "fix_id"),
+            ("commits", "Commit", "commit_hash"),
+            ("sessions", "Session", "session_id"),
+        ]:
+            try:
+                rows = self._con.execute(f"SELECT * FROM {table}").fetchall()
+                for r in rows:
+                    d = dict(r)
+                    nodes.append({
+                        "id": d.get(id_col) or d.get("id", "unknown"),
+                        "type": ntype,
+                        "data": d,
+                    })
+            except sqlite3.OperationalError:
+                pass
+        return nodes
 
     def get_root_cause_by_id(self, rc_id: str) -> Optional[sqlite3.Row]:
         return self._con.execute(

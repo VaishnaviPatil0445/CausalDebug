@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "causaldebug": {
+      "command": "C:/Users/HP/Desktop/Mega Project/causaldebug/.venv/Scripts/python.exe",
+      "args": [
+        "C:/Users/HP/Desktop/Mega Project/causaldebug/causaldebug/mcp_server.py"
+      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}

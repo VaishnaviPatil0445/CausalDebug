@@ -75,7 +75,7 @@ class CausalDebugSession:
             self.session_id,
             datetime.now(timezone.utc).isoformat(),
         )
-        self._ic      = Interceptor(self.session_id, self._sink)
+        self._ic      = Interceptor(self.session_id, self.db_path)
         self._updater = GraphUpdater(self._store, embed=self.embed)
         self._ic.install_hooks()
 
