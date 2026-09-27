@@ -1,0 +1,43 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Distribution / packaging
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Test artefacts
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Database & event logs (generated at runtime)
+data/causaldebug.db
+data/events.jsonl
+
+# Experiment results (generated)
+experiments/results/*.json
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# HuggingFace / model cache
+.cache/
+
+# Streamlit
+.streamlit/
