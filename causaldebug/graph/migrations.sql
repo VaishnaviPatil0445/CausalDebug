@@ -84,6 +84,22 @@ CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst_id, dst_type);
 CREATE INDEX IF NOT EXISTS idx_edges_rel ON edges(relation);
 
 -- -----------------------------------------------------------------------
+-- Raw events table (interceptor.py)
+-- -----------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS raw_events (
+    event_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    tool_name      TEXT NOT NULL,
+    arguments      TEXT NOT NULL,
+    result_summary TEXT NOT NULL,
+    timestamp      TEXT NOT NULL,
+    session_id     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_raw_events_session ON raw_events(session_id);
+CREATE INDEX IF NOT EXISTS idx_raw_events_tool ON raw_events(tool_name);
+
+-- -----------------------------------------------------------------------
 -- Co-occurrence counters
 -- -----------------------------------------------------------------------
 

@@ -3,73 +3,213 @@ interceptor.py
 ==============
 Intercepts raw execution events from Aider's runtime.
 
-Responsibility (phase boundary):
-  - CAPTURE only: hook into Aider's file I/O, git operations, and stderr/stdout
-    streams and emit structured EventRecord objects.
-  - Does NOT touch the causal graph — that is graph/update.py's job.
+Patches Aider's core functions:
+  - File reading: InputOutput.read_text (tool_name="file_read")
+  - Shell execution: Commands.run (tool_name="shell_exec")
+  - Edit application: Coder.apply_edits / InputOutput.write_text (tool_name="edit_apply")
 
-EventRecord schema (emitted as dicts, written to a JSONL event log):
-  {
-    "event_id":   str,          # uuid4
-    "timestamp":  str,          # ISO-8601
-    "kind":       str,          # "commit" | "file_write" | "error" | "llm_response"
-    "session_id": str,          # ties events to one Aider run
-    "payload":    dict          # kind-specific fields (see inline comments below)
-  }
-
-Patching strategy:
-  - Monkey-patch aider.io.InputOutput  (for user/assistant chat lines)
-  - Monkey-patch aider.repo.GitRepo    (for commit metadata)
-  - Wrap subprocess calls in aider.run_cmd for shell errors
-  - All patches applied via install_hooks() / remove_hooks()
-
-NOTE: This module is intentionally side-effect free until install_hooks() is called.
+Logs {tool_name, arguments, result_summary, timestamp, session_id} into the
+raw_events table in SQLite without altering return values, exceptions, or control flow.
 """
 
 from __future__ import annotations
 
 import json
-import uuid
+import sqlite3
+import functools
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
+
+from causaldebug import config
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Public event kinds
-# ---------------------------------------------------------------------------
-KIND_COMMIT       = "commit"
-KIND_FILE_WRITE   = "file_write"
-KIND_ERROR        = "error"
-KIND_LLM_RESPONSE = "llm_response"
-
-# ---------------------------------------------------------------------------
-# EventRecord helpers
-# ---------------------------------------------------------------------------
-
-def _make_event(kind: str, session_id: str, payload: dict[str, Any]) -> dict:
-    return {
-        "event_id":  str(uuid.uuid4()),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "kind":      kind,
-        "session_id": session_id,
-        "payload":   payload,
-    }
+# Default DB Path
+def _get_db_path(custom_path: Optional[Path] = None) -> Path:
+    p = Path(custom_path or config.DB_PATH)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
 
 
+def init_raw_events_table(db_path: Optional[Path] = None) -> None:
+    """Ensure the raw_events table exists in the database."""
+    p = _get_db_path(db_path)
+    with sqlite3.connect(str(p)) as con:
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS raw_events (
+                event_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                tool_name      TEXT NOT NULL,
+                arguments      TEXT NOT NULL,
+                result_summary TEXT NOT NULL,
+                timestamp      TEXT NOT NULL,
+                session_id     TEXT NOT NULL
+            );
+        """)
+        con.execute("CREATE INDEX IF NOT EXISTS idx_raw_events_session ON raw_events(session_id);")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_raw_events_tool ON raw_events(tool_name);")
+        con.commit()
+
+
+def log_raw_event(
+    tool_name: str,
+    arguments: Any,
+    result_summary: Any,
+    session_id: str = "default",
+    db_path: Optional[Path] = None,
+) -> int:
+    """Logs a single tool execution into the raw_events table in SQLite."""
+    p = _get_db_path(db_path)
+    init_raw_events_table(p)
+
+    args_str = json.dumps(arguments, default=str) if not isinstance(arguments, str) else arguments
+    res_str  = json.dumps(result_summary, default=str) if not isinstance(result_summary, str) else result_summary
+    ts       = datetime.now(timezone.utc).isoformat()
+
+    with sqlite3.connect(str(p)) as con:
+        cur = con.execute(
+            """INSERT INTO raw_events (tool_name, arguments, result_summary, timestamp, session_id)
+               VALUES (?, ?, ?, ?, ?)""",
+            (tool_name, args_str[:2000], res_str[:2000], ts, session_id)
+        )
+        con.commit()
+        return cur.lastrowid  # type: ignore[return-value]
+
+
+def intercept_tool(
+    tool_name: str,
+    session_id: str = "default",
+    db_path: Optional[Path] = None,
+) -> Callable:
+    """
+    Decorator for wrapping functions to capture raw_events without modifying control flow.
+    """
+    def decorator(fn: Callable) -> Callable:
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            # Extract arguments
+            arg_data = {"args": args[1:] if args and hasattr(args[0], fn.__name__) else args, "kwargs": kwargs}
+
+            try:
+                result = fn(*args, **kwargs)
+                res_summary = {"status": "success", "result": str(result)[:500]}
+                try:
+                    log_raw_event(
+                        tool_name=tool_name,
+                        arguments=arg_data,
+                        result_summary=res_summary,
+                        session_id=session_id,
+                        db_path=db_path,
+                    )
+                except Exception as log_exc:
+                    logger.warning("Failed to log raw_event: %s", log_exc)
+                return result
+
+            except Exception as exc:
+                res_summary = {"status": "error", "error": f"{type(exc).__name__}: {str(exc)}"}
+                try:
+                    log_raw_event(
+                        tool_name=tool_name,
+                        arguments=arg_data,
+                        result_summary=res_summary,
+                        session_id=session_id,
+                        db_path=db_path,
+                    )
+                except Exception as log_exc:
+                    logger.warning("Failed to log raw_event on exception: %s", log_exc)
+                raise exc   # NEVER modify control flow or swallow exceptions
+
+        return wrapper
+    return decorator
+
+
+# ---------------------------------------------------------------------------
+# Interceptor Hook Manager for Aider
+# ---------------------------------------------------------------------------
+
+class Interceptor:
+    """
+    Monkey-patches Aider's file-read, shell-exec, and edit-apply functions.
+    """
+
+    def __init__(self, session_id: str = "default", db_path: Optional[Path] = None) -> None:
+        self.session_id = session_id
+        self.db_path    = db_path
+        self._originals: dict[str, Any] = {}
+        self.installed  = False
+
+    def install_hooks(self) -> None:
+        if self.installed:
+            return
+
+        init_raw_events_table(self.db_path)
+
+        # 1. File read: aider.io.InputOutput.read_text
+        try:
+            from aider.io import InputOutput
+            self._originals["read_text"] = InputOutput.read_text
+            InputOutput.read_text = intercept_tool("file_read", self.session_id, self.db_path)(InputOutput.read_text)
+        except Exception as exc:
+            logger.warning("Could not patch InputOutput.read_text: %s", exc)
+
+        # 2. Shell exec: aider.commands.Commands.run
+        try:
+            from aider.commands import Commands
+            self._originals["commands_run"] = Commands.run
+            Commands.run = intercept_tool("shell_exec", self.session_id, self.db_path)(Commands.run)
+        except Exception as exc:
+            logger.warning("Could not patch Commands.run: %s", exc)
+
+        # 3. Edit apply: Coder.apply_edits and InputOutput.write_text
+        try:
+            from aider.coders.base_coder import Coder
+            self._originals["apply_edits"] = Coder.apply_edits
+            Coder.apply_edits = intercept_tool("edit_apply", self.session_id, self.db_path)(Coder.apply_edits)
+        except Exception as exc:
+            logger.warning("Could not patch Coder.apply_edits: %s", exc)
+
+        try:
+            from aider.io import InputOutput
+            self._originals["write_text"] = InputOutput.write_text
+            InputOutput.write_text = intercept_tool("edit_apply", self.session_id, self.db_path)(InputOutput.write_text)
+        except Exception as exc:
+            logger.warning("Could not patch InputOutput.write_text: %s", exc)
+
+        self.installed = True
+        logger.info("CausalDebug Interceptor hooks installed for session: %s", self.session_id)
+
+    def remove_hooks(self) -> None:
+        if not self.installed:
+            return
+
+        if "read_text" in self._originals:
+            from aider.io import InputOutput
+            InputOutput.read_text = self._originals["read_text"]
+
+        if "commands_run" in self._originals:
+            from aider.commands import Commands
+            Commands.run = self._originals["commands_run"]
+
+        if "apply_edits" in self._originals:
+            from aider.coders.base_coder import Coder
+            Coder.apply_edits = self._originals["apply_edits"]
+
+        if "write_text" in self._originals:
+            from aider.io import InputOutput
+            InputOutput.write_text = self._originals["write_text"]
+
+        self._originals.clear()
+        self.installed = False
+        logger.info("CausalDebug Interceptor hooks removed.")
+
+
+# Legacy / EventSink support
 class EventSink:
-    """
-    Collects emitted events and writes them to a JSONL file.
-    Consumers (graph/update.py) read from this file independently.
-    """
-
     def __init__(self, log_path: Path) -> None:
         self.log_path = Path(log_path)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self._fh = self.log_path.open("a", encoding="utf-8")
-        logger.info("EventSink opened: %s", self.log_path)
 
     def emit(self, event: dict) -> None:
         self._fh.write(json.dumps(event) + "\n")
@@ -77,70 +217,3 @@ class EventSink:
 
     def close(self) -> None:
         self._fh.close()
-
-
-# ---------------------------------------------------------------------------
-# Interceptor — thin wrapper around EventSink
-# ---------------------------------------------------------------------------
-
-class Interceptor:
-    """
-    Central interceptor object.  One instance per Aider session.
-
-    Usage::
-        sink = EventSink(Path("events.jsonl"))
-        ic   = Interceptor(session_id="abc123", sink=sink)
-        ic.install_hooks()
-        ...   # run Aider
-        ic.remove_hooks()
-        sink.close()
-    """
-
-    def __init__(self, session_id: str, sink: EventSink) -> None:
-        self.session_id = session_id
-        self.sink       = sink
-        self._originals: dict[str, Any] = {}
-
-    # ------------------------------------------------------------------
-    # Emit helpers (called by patched functions)
-    # ------------------------------------------------------------------
-
-    def emit_commit(self, commit_hash: str, message: str, files: list[str]) -> None:
-        self.sink.emit(_make_event(KIND_COMMIT, self.session_id, {
-            "commit_hash": commit_hash,
-            "message":     message,
-            "files":       files,
-        }))
-
-    def emit_file_write(self, path: str, content_snippet: str) -> None:
-        self.sink.emit(_make_event(KIND_FILE_WRITE, self.session_id, {
-            "path":            path,
-            "content_snippet": content_snippet[:200],   # truncate for storage
-        }))
-
-    def emit_error(self, error_text: str, source: str) -> None:
-        self.sink.emit(_make_event(KIND_ERROR, self.session_id, {
-            "error_text": error_text,
-            "source":     source,
-        }))
-
-    def emit_llm_response(self, role: str, content: str) -> None:
-        self.sink.emit(_make_event(KIND_LLM_RESPONSE, self.session_id, {
-            "role":    role,
-            "content": content[:500],   # truncate
-        }))
-
-    # ------------------------------------------------------------------
-    # Hook management  (stubs — filled in after Aider import analysis)
-    # ------------------------------------------------------------------
-
-    def install_hooks(self) -> None:
-        """
-        Monkey-patch Aider internals.
-        Implemented in Phase 1 once Aider import paths are confirmed.
-        """
-        logger.warning("install_hooks() is a stub — implement after Phase 1 import audit.")
-
-    def remove_hooks(self) -> None:
-        """Restore original Aider methods."""
-        logger.warning("remove_hooks() is a stub — implement after Phase 1 import audit.")
