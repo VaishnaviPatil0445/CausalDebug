@@ -288,11 +288,11 @@ async function loadGraphData(sessionId = 'universal') {
     }
   });
 
-  // Setup search box
+  // Setup search box - Highlights matching nodes WITHOUT changing zoom or camera position
   const searchInput = document.getElementById('graph-search');
   if (searchInput) {
-    searchInput.addEventListener('input', (e) => {
-      const q = e.target.value.toLowerCase().trim();
+    const handleSearch = () => {
+      const q = searchInput.value.toLowerCase().trim();
       if (!q) {
         cy.elements().removeClass('dimmed highlighted');
         return;
@@ -302,14 +302,21 @@ async function loadGraphData(sessionId = 'universal') {
         const matched = cy.nodes().filter(n => {
           const lbl = (n.data('label') || '').toLowerCase();
           const id = (n.data('id') || '').toLowerCase();
-          return lbl.includes(q) || id.includes(q);
+          const shortLbl = (n.data('short_label') || '').toLowerCase();
+          return lbl.includes(q) || id.includes(q) || shortLbl.includes(q);
         });
         matched.removeClass('dimmed').addClass('highlighted');
         matched.connectedEdges().removeClass('dimmed').addClass('highlighted');
-        if (matched.length > 0) {
-          cy.animate({ fit: { eles: matched, padding: 50 }, duration: 400 });
-        }
+        // Do NOT zoom or animate camera - keep current viewport intact
       });
+    };
+
+    searchInput.addEventListener('input', handleSearch);
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleSearch();
+      }
     });
   }
 }
@@ -392,14 +399,15 @@ function getCytoscapeStyles(isDark = false) {
     {
       selector: '.highlighted',
       style: {
-        'border-width': 3.5,
-        'border-color': '#000000',
-        'shadow-blur': 0,
-        'shadow-color': shadowColor,
-        'shadow-offset-x': 5,
-        'shadow-offset-y': 5,
+        'border-width': 4,
+        'border-color': isDark ? '#38BDF8' : '#000000',
+        'shadow-blur': isDark ? 8 : 0,
+        'shadow-color': isDark ? '#38BDF8' : '#000000',
+        'shadow-offset-x': isDark ? 0 : 5,
+        'shadow-offset-y': isDark ? 0 : 5,
         'shadow-opacity': 1,
-        'opacity': 1
+        'opacity': 1,
+        'z-index': 999
       }
     },
     {
