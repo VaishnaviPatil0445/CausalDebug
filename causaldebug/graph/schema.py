@@ -11,13 +11,14 @@ Nodes:
   Fix        — fix_id / diff, timestamp, session_id, commit_hash
   Session    — session_id, agent_name, timestamp
 
-Edge relations:
-  CAUSED            (File/Commit → Error)
-  FIXED_BY          (Error/RootCause → Fix)
-  FIX_TOUCHED       (Fix/Commit → File)
-  DEPENDS_ON        (File → File or Node → Node)
-  CO_OCCURRED_WITH  (Error → Error)
-  RESULTED_IN       (Fix → Commit)
+Edge relations (7 Core Types):
+  1. CAUSED               (File → Error)
+  2. ERROR_HAS_ROOT_CAUSE (Error → RootCause)
+  3. FIXED_BY             (Error / RootCause → Fix)
+  4. FIX_TOUCHED          (Fix / Commit → File)
+  5. RESULTED_IN          (Fix → Commit)
+  6. DEPENDS_ON           (File → File)
+  7. CO_OCCURRED_WITH     (File → File or Error → Error)
 """
 
 from __future__ import annotations

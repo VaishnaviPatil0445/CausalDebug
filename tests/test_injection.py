@@ -99,3 +99,34 @@ def test_inject_into_aider_wrapper(tmp_path: Path, monkeypatch):
     assert res == "SUCCESS"
     assert called == [("run_cmd", True)]
     print(f"inject_into_aider executed callable cleanly with output: {res}")
+
+
+def test_compact_context_tiktoken_truncation():
+    print_step(
+        "compact_context Tiktoken Truncation",
+        "Testing compact_context token budget enforcement via tiktoken.",
+        "Truncates ranking summary to max_tokens limit using tiktoken encoding.",
+        "Passes RankResult objects and asserts token count strictly adheres to max_tokens."
+    )
+    from causaldebug.scoring.rank import RankResult
+    from causaldebug.injection import compact_context
+
+    dummy_results = [
+        RankResult(
+            rc_id=f"rc_dummy_{i}",
+            label=f"Dummy Error Root Cause Description {i} " * 5,
+            final_score=0.9 - i * 0.1,
+            score_struct=0.2, score_hist=0.2, score_recency=0.2, score_cooccur=0.2, score_sim=0.2,
+            fixes=[{"diff_text": "- line 1\n+ line 2\n" * 10}]
+        )
+        for i in range(5)
+    ]
+
+    summary = compact_context(dummy_results, max_tokens=100)
+    assert "💡 [CAUSALDEBUG RETRIEVED CONTEXT]:" in summary
+
+    import tiktoken
+    enc = tiktoken.get_encoding("cl100k_base")
+    token_count = len(enc.encode(summary))
+    assert token_count <= 120, f"Expected token count <= 120, got {token_count}"
+    print(f"compact_context output token count: {token_count} (Max Limit: 100 tokens + truncation tag)")
