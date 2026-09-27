@@ -40,11 +40,33 @@ EMBEDDING_MODEL = os.environ.get("CAUSALDEBUG_EMBEDDING_MODEL",
 # Scoring weights  (must sum to 1.0)
 # ---------------------------------------------------------------------------
 
+ABLATION_MODE = os.environ.get("CAUSALDEBUG_ABLATION_MODE", "full")  # "full" | "structural_only"
+
 W_STRUCT  = float(os.environ.get("CAUSALDEBUG_W_STRUCT",  "0.2"))
 W_HIST    = float(os.environ.get("CAUSALDEBUG_W_HIST",    "0.2"))
 W_RECENCY = float(os.environ.get("CAUSALDEBUG_W_RECENCY", "0.2"))
 W_COOCCUR = float(os.environ.get("CAUSALDEBUG_W_COOCCUR", "0.2"))
 W_SIM     = float(os.environ.get("CAUSALDEBUG_W_SIM",     "0.2"))
+
+
+def get_weights(ablation_mode: str | None = None) -> dict[str, float]:
+    """Return dictionary of active weights based on ablation_mode ('full' or 'structural_only')."""
+    mode = ablation_mode if ablation_mode is not None else ABLATION_MODE
+    if mode == "structural_only":
+        return {
+            "struct": 1.0,
+            "hist": 0.0,
+            "rec": 0.0,
+            "cooc": 0.0,
+            "sim": 0.0,
+        }
+    return {
+        "struct": W_STRUCT,
+        "hist": W_HIST,
+        "rec": W_RECENCY,
+        "cooc": W_COOCCUR,
+        "sim": W_SIM,
+    }
 
 # ---------------------------------------------------------------------------
 # Recency decay

@@ -38,9 +38,11 @@ _MIGRATIONS_SQL = Path(__file__).parent / "migrations.sql"
 # Embedding helpers
 # ---------------------------------------------------------------------------
 
-def _emb_to_blob(arr: Optional[np.ndarray]) -> Optional[bytes]:
+def _emb_to_blob(arr: Optional[Union[np.ndarray, bytes, bytearray]]) -> Optional[bytes]:
     if arr is None:
         return None
+    if isinstance(arr, (bytes, bytearray)):
+        return bytes(arr)
     return arr.astype(np.float32).tobytes()
 
 
