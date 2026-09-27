@@ -87,6 +87,15 @@ class GraphStore:
         sql = _MIGRATIONS_SQL.read_text(encoding="utf-8")
         self._con.executescript(sql)
         self._con.commit()
+        # Ensure session_id column in edges table for existing DBs
+        try:
+            cols = [r[1] for r in self._con.execute("PRAGMA table_info(edges)").fetchall()]
+            if "session_id" not in cols:
+                self._con.execute("ALTER TABLE edges ADD COLUMN session_id TEXT NOT NULL DEFAULT 'default'")
+                self._con.execute("CREATE INDEX IF NOT EXISTS idx_edges_session ON edges(session_id)")
+                self._con.commit()
+        except Exception as e:
+            logger.debug("Edge session_id migration check: %s", e)
 
     # ------------------------------------------------------------------
     # Generic Node Upsert
@@ -236,6 +245,7 @@ class GraphStore:
         target_type: str = "unknown",
         weight: float = 1.0,
         meta_json: str = "{}",
+        session_id: str = "default",
     ) -> int:
         """
         Upserts an edge between source_id and target_id with relation.
@@ -244,20 +254,22 @@ class GraphStore:
         """
         now = datetime.now(timezone.utc).isoformat()
         cur = self._con.execute(
-            """INSERT INTO edges(src_id, src_type, dst_id, dst_type, relation, frequency, last_seen, outcome, weight, meta_json)
-               VALUES(?,?,?,?,?,1,?,?,?,?)
+            """INSERT INTO edges(src_id, src_type, dst_id, dst_type, relation, frequency, last_seen, outcome, weight, meta_json, session_id)
+               VALUES(?,?,?,?,?,1,?,?,?,?,?)
                ON CONFLICT(src_id, dst_id, relation) DO UPDATE SET
                  frequency = edges.frequency + 1,
                  last_seen = excluded.last_seen,
                  outcome   = COALESCE(excluded.outcome, edges.outcome),
-                 weight    = excluded.weight""",
-            (source_id, source_type, target_id, target_type, relation, now, outcome, weight, meta_json)
+                 weight    = excluded.weight,
+                 session_id = CASE WHEN excluded.session_id != 'default' THEN excluded.session_id ELSE edges.session_id END""",
+            (source_id, source_type, target_id, target_type, relation, now, outcome, weight, meta_json, session_id)
         )
         self._con.commit()
         return cur.lastrowid  # type: ignore[return-value]
 
     def add_edge(self, edge: Edge) -> int:
         """Helper for dataclass Edge insertion/upsert."""
+        sid = getattr(edge, "session_id", "default")
         return self.upsert_edge(
             source_id=edge.src_id,
             target_id=edge.dst_id,
@@ -267,6 +279,7 @@ class GraphStore:
             target_type=edge.dst_type,
             weight=edge.weight,
             meta_json=edge.meta_json,
+            session_id=sid,
         )
 
     # ------------------------------------------------------------------
@@ -408,32 +421,156 @@ class GraphStore:
     def get_all_fixes(self) -> list[sqlite3.Row]:
         return self._con.execute("SELECT * FROM fixes").fetchall()
 
-    def get_all_edges(self) -> list[dict]:
-        rows = self._con.execute("SELECT * FROM edges").fetchall()
+    def get_all_edges(self, session_id: Optional[str] = None) -> list[dict]:
+        """
+        Returns all edges, or edges filtered to a specific session_id.
+        Matches edges tagged with session_id or connecting nodes belonging to that session.
+        """
+        if session_id and session_id.lower() not in ("all", "universal"):
+            rows = self._con.execute(
+                """SELECT * FROM edges 
+                   WHERE session_id = ? 
+                      OR src_id IN (
+                          SELECT rc_id FROM root_causes WHERE session_id = ?
+                          UNION SELECT error_id FROM errors WHERE session_id = ?
+                          UNION SELECT fix_id FROM fixes WHERE session_id = ?
+                          UNION SELECT path FROM files WHERE session_id = ?
+                      )
+                      OR dst_id IN (
+                          SELECT rc_id FROM root_causes WHERE session_id = ?
+                          UNION SELECT error_id FROM errors WHERE session_id = ?
+                          UNION SELECT fix_id FROM fixes WHERE session_id = ?
+                          UNION SELECT path FROM files WHERE session_id = ?
+                      )""",
+                (session_id, session_id, session_id, session_id, session_id, session_id, session_id, session_id, session_id)
+            ).fetchall()
+        else:
+            rows = self._con.execute("SELECT * FROM edges").fetchall()
         return [dict(r) for r in rows]
 
-    def get_all_nodes(self) -> list[dict]:
+    def get_all_nodes(self, session_id: Optional[str] = None) -> list[dict]:
+        """
+        Returns all nodes, or nodes filtered to a specific session_id.
+        """
         nodes = []
+        is_filtered = bool(session_id and session_id.lower() not in ("all", "universal"))
+
         for table, ntype, id_col in [
             ("root_causes", "RootCause", "rc_id"),
             ("errors", "Error", "error_id"),
-            ("files", "File", "file_id"),
+            ("files", "File", "path"),
             ("fixes", "Fix", "fix_id"),
             ("commits", "Commit", "commit_hash"),
             ("sessions", "Session", "session_id"),
         ]:
             try:
-                rows = self._con.execute(f"SELECT * FROM {table}").fetchall()
+                if is_filtered:
+                    if table == "sessions":
+                        query = f"SELECT * FROM {table} WHERE session_id = ?"
+                    else:
+                        query = f"SELECT * FROM {table} WHERE session_id = ?"
+                    rows = self._con.execute(query, (session_id,)).fetchall()
+                else:
+                    rows = self._con.execute(f"SELECT * FROM {table}").fetchall()
+
                 for r in rows:
                     d = dict(r)
+                    nid = d.get(id_col) or d.get("id") or d.get("path", "unknown")
+                    # Clean binary bytes so data is always JSON-serializable
+                    safe_data = {
+                        k: (v if not isinstance(v, (bytes, bytearray)) else None)
+                        for k, v in d.items()
+                    }
                     nodes.append({
-                        "id": d.get(id_col) or d.get("id", "unknown"),
+                        "id": nid,
                         "type": ntype,
-                        "data": d,
+                        "session_id": d.get("session_id", "default"),
+                        "data": safe_data,
                     })
             except sqlite3.OperationalError:
                 pass
         return nodes
+
+    def get_sessions(self) -> list[dict]:
+        """
+        Returns all debugging sessions stored in CausalDebug with metrics.
+        """
+        try:
+            sessions_query = """
+                SELECT s.session_id, s.agent_name, s.started_at, s.meta_json
+                FROM sessions s
+                UNION
+                SELECT DISTINCT session_id, 'OpenCode' as agent_name, timestamp as started_at, '{}' as meta_json
+                FROM fixes WHERE session_id != 'default' AND session_id NOT IN (SELECT session_id FROM sessions)
+                UNION
+                SELECT DISTINCT session_id, 'Agent' as agent_name, timestamp as started_at, '{}' as meta_json
+                FROM errors WHERE session_id != 'default' AND session_id NOT IN (SELECT session_id FROM sessions)
+                ORDER BY started_at DESC
+            """
+            rows = self._con.execute(sessions_query).fetchall()
+            result = []
+            for r in rows:
+                sid = r["session_id"]
+                err_cnt = self._con.execute("SELECT COUNT(*) FROM errors WHERE session_id=?", (sid,)).fetchone()[0]
+                rc_cnt = self._con.execute("SELECT COUNT(*) FROM root_causes WHERE session_id=?", (sid,)).fetchone()[0]
+                fix_cnt = self._con.execute("SELECT COUNT(*) FROM fixes WHERE session_id=?", (sid,)).fetchone()[0]
+                file_cnt = self._con.execute("SELECT COUNT(*) FROM files WHERE session_id=?", (sid,)).fetchone()[0]
+                edge_cnt = len(self.get_all_edges(session_id=sid))
+
+                meta = {}
+                if r["meta_json"]:
+                    try:
+                        meta = json.loads(r["meta_json"])
+                    except Exception:
+                        pass
+
+                result.append({
+                    "session_id": sid,
+                    "agent_name": r["agent_name"],
+                    "started_at": r["started_at"],
+                    "meta": meta,
+                    "stats": {
+                        "errors": err_cnt,
+                        "root_causes": rc_cnt,
+                        "fixes": fix_cnt,
+                        "files": file_cnt,
+                        "total_nodes": err_cnt + rc_cnt + fix_cnt + file_cnt,
+                        "edges": edge_cnt,
+                    }
+                })
+            return result
+        except Exception as e:
+            logger.error("Failed to query sessions: %s", e)
+            return []
+
+    def get_session_memory(self, session_id: str) -> dict[str, Any]:
+        """
+        Returns full graph memory structure created specifically in a given session.
+        """
+        nodes = self.get_all_nodes(session_id=session_id)
+        edges = self.get_all_edges(session_id=session_id)
+
+        session_row = self._con.execute(
+            "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+
+        raw_info = dict(session_row) if session_row else {"session_id": session_id, "agent_name": "OpenCode"}
+        safe_session_info = {
+            k: (v if not isinstance(v, (bytes, bytearray)) else None)
+            for k, v in raw_info.items()
+        }
+
+        return {
+            "session_id": session_id,
+            "session_info": safe_session_info,
+            "nodes": nodes,
+            "edges": edges,
+            "summary": {
+                "total_nodes": len(nodes),
+                "total_edges": len(edges),
+                "node_types": {t: sum(1 for n in nodes if n["type"] == t) for t in set(n["type"] for n in nodes)},
+            }
+        }
 
     def get_root_cause_by_id(self, rc_id: str) -> Optional[sqlite3.Row]:
         return self._con.execute(

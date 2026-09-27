@@ -65,7 +65,7 @@ def main():
                 task=task,
                 condition=cond,
                 db_path=db_path,
-                model_name="gemini/gemini-2.5-flash",
+                model_name="gemini/gemini-2.5-flash-lite",
             )
             save_result_row(csv_path, res)
             print(f"   ↳ Resolved={res['resolved']}, Tokens={res['total_tokens']} (In: {res['tokens_input']}, Out: {res['tokens_output']}), Time={res['wall_clock_sec']}s, Cost=${res['api_cost_usd']:.6f}")

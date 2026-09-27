@@ -9,16 +9,20 @@ description = "Causal knowledge graph for AI coding-agent failures — IEEE rese
 requires-python = ">=3.10"
 dependencies = [
     "sentence-transformers>=2.7.0",
-    "aider-chat>=0.40.0",
-    "swebench>=2.0.0",
-    "streamlit>=1.35.0",
+    "mcp>=1.0.0",
     "tiktoken>=0.7.0",
+    "streamlit>=1.35.0",
     "flask>=3.0.0",
     "tqdm>=4.66.0",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0.0", "pytest-cov>=5.0.0"]
+bench = ["aider-chat>=0.40.0", "swebench>=2.0.0"]
+
+[project.scripts]
+causal-debug = "causaldebug.mcp_server:main"
+causaldebug = "causaldebug.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

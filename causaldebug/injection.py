@@ -30,18 +30,16 @@ import uuid
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Any
 
 from causaldebug import config
 from causaldebug.interceptor import Interceptor, EventSink
 from causaldebug.graph.store import GraphStore
 from causaldebug.graph.update import GraphUpdater
+from causaldebug.scoring import rank
+from causaldebug.scoring.rank import RankResult
 
 logger = logging.getLogger(__name__)
-
-
-from causaldebug.scoring.rank import RankResult
-from causaldebug.scoring import rank
 
 
 def compact_context(

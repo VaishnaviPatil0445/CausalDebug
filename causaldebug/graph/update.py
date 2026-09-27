@@ -46,8 +46,15 @@ class _Embedder:
 
     def __init__(self) -> None:
         logger.info("Loading sentence-transformers model...")
-        from sentence_transformers import SentenceTransformer
-        self._model = SentenceTransformer("all-MiniLM-L6-v2")
+        try:
+            from sentence_transformers import SentenceTransformer
+            try:
+                self._model = SentenceTransformer("all-MiniLM-L6-v2", local_files_only=True)
+            except Exception:
+                self._model = SentenceTransformer("all-MiniLM-L6-v2")
+        except Exception as e:
+            logger.warning(f"Could not load SentenceTransformer: {e}")
+            self._model = None
 
     @classmethod
     def get(cls) -> "_Embedder":
@@ -56,6 +63,8 @@ class _Embedder:
         return cls._instance
 
     def encode(self, text: str):
+        if self._model is None:
+            return None
         import numpy as np
         vec = self._model.encode(text, convert_to_numpy=True)
         return vec.astype(np.float32)

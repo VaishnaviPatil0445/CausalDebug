@@ -88,6 +88,7 @@ def rank(
     query_emb:    Optional[np.ndarray] = None,
     top_k:        int = 5,
     ablation_mode: Optional[str] = None,
+    weights:      Optional[dict[str, float]] = None,
 ) -> list[RankResult]:
     """
     Rank all root causes in the graph for a given query.
@@ -99,8 +100,9 @@ def rank(
         query_emb:     Pre-computed embedding; computed on-demand if None.
         top_k:         Number of results to return.
         ablation_mode: Optional 'full' or 'structural_only' override.
+        weights:       Optional dictionary of scoring weights.
     """
-    w = config.get_weights(ablation_mode)
+    w = weights if weights is not None else config.get_weights(ablation_mode)
 
     # Lazy embed query
     if query_emb is None:

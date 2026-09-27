@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS edges (
     outcome   TEXT,
     weight    REAL    NOT NULL DEFAULT 1.0,
     meta_json TEXT    NOT NULL DEFAULT '{}',
+    session_id TEXT   NOT NULL DEFAULT 'default',
     UNIQUE(src_id, dst_id, relation)
 );
 

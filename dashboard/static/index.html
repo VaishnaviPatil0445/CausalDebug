@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CausalDebug — Autonomous Causal Memory & Debugging Dashboard</title>
+
+  <!-- Google Fonts: Plus Jakarta Sans, Inter & Fira Code -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;600&family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet">
+
+  <!-- Cytoscape.js Graph Engine -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"></script>
+
+  <!-- Custom Stylesheet -->
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+
+  <!-- Top Sticky Navigation Bar -->
+  <header class="navbar">
+    <div class="brand">
+      <div class="brand-icon">🧠</div>
+      <div>
+        <div class="brand-title">CausalDebug</div>
+        <div class="brand-subtitle">Autonomous Causal Knowledge Graph & Multi-Factor Engine</div>
+      </div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <nav class="nav-tabs">
+      <button class="tab-btn active" data-tab="tab-graph">
+        <span>🌐</span> Knowledge Graph
+      </button>
+      <button class="tab-btn" data-tab="tab-simulator">
+        <span>🎛️</span> Scoring Simulator
+      </button>
+      <button class="tab-btn" data-tab="tab-analytics">
+        <span>📊</span> Benchmark Analytics
+      </button>
+      <button class="tab-btn" data-tab="tab-events">
+        <span>📜</span> Event Stream
+      </button>
+    </nav>
+
+    <!-- Right Controls: Theme Toggle & Status -->
+    <div style="display: flex; align-items: center; gap: 12px;">
+      <button id="theme-toggle-btn" class="theme-toggle-btn" title="Toggle Dark/Light Mode" aria-label="Toggle Theme">
+        <span id="theme-icon">🌙</span>
+        <span id="theme-text">Dark</span>
+      </button>
+
+      <!-- Server Status Indicator -->
+      <div class="server-status-badge">
+        <span class="status-dot"></span>
+        <span id="server-status-text">ONLINE</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="content-area">
+
+    <!-- ==================================================================== -->
+    <!-- Tab 1: Knowledge Graph Inspector                                      -->
+    <!-- ==================================================================== -->
+    <section id="tab-graph" class="tab-content active">
+
+      <!-- Top Summary Metrics Cards -->
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-label">Nodes in Graph <span>🔷</span></div>
+          <div class="metric-value cyan" id="stat-node-count">34</div>
+          <div class="metric-sub">SQLite GraphStore Entities</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Causal Edges <span>🔗</span></div>
+          <div class="metric-value green" id="stat-edge-count">17</div>
+          <div class="metric-sub">CAUSED_BY, FIXED_BY, LOCATED_IN</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Memory Engine <span>⚡</span></div>
+          <div class="metric-value orange">Active</div>
+          <div class="metric-sub">OpenCode & MCP Connected</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Multi-Factor Scoring <span>🎯</span></div>
+          <div class="metric-value purple">5-Factor</div>
+          <div class="metric-sub">Struct + Hist + Rec + Cooc + Sim</div>
+        </div>
+      </div>
+
+      <!-- Graph Toolbar & Filters -->
+      <div class="graph-control-bar">
+        <div class="filter-group" style="align-items: center;">
+          <span class="filter-title">🧠 Memory Scope:</span>
+          <select id="session-select" class="graph-search-box" style="padding: 7px 14px; font-weight: 800; cursor: pointer; background: #fff; border: 2.5px solid #000; box-shadow: 2px 2px 0px #000; border-radius: 8px;">
+            <option value="universal">🌐 Universal Graph (All Sessions)</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <span class="filter-title">Filter Entities:</span>
+          <div id="type-filters" style="display: flex; gap: 8px;"></div>
+        </div>
+
+        <div style="display: flex; gap: 12px; align-items: center;">
+          <input type="text" id="graph-search" class="graph-search-box" placeholder="🔍 Search nodes or errors...">
+          <button class="action-btn" onclick="resetGraphView()">
+            <span>🔄</span> Reset View
+          </button>
+        </div>
+      </div>
+
+      <!-- Graph Viewport Canvas -->
+      <div class="graph-viewport-container">
+        <div id="cy"></div>
+
+        <div class="graph-floating-controls">
+          <button class="action-btn" onclick="if(cy) cy.zoom(cy.zoom() * 1.25); cy.center();" title="Zoom In">➕</button>
+          <button class="action-btn" onclick="if(cy) cy.zoom(cy.zoom() * 0.8); cy.center();" title="Zoom Out">➖</button>
+          <button class="action-btn" onclick="if(cy) cy.fit(40);" title="Fit to Screen">🎯</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================================================================== -->
+    <!-- Tab 2: 5-Factor Scoring Simulator                                     -->
+    <!-- ==================================================================== -->
+    <section id="tab-simulator" class="tab-content">
+      <div style="margin-bottom: 20px;">
+        <h2 style="font-size: 22px; font-weight: 700; margin-bottom: 6px;">🎛️ 5-Factor Hybrid Scoring Simulator</h2>
+        <p style="color: var(--text-muted); font-size: 14px;">
+          Adjust multi-factor weights in real-time and observe candidate ranking recalculation between Full CausalDebug and Structural-Only ablation.
+        </p>
+      </div>
+
+      <div class="simulator-container">
+        <!-- Sliders Sidebar -->
+        <div class="slider-panel">
+          <h3 class="panel-title">⚙️ Formula Weights</h3>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <span>w1 Vector Sim</span>
+              <span id="val-sim" class="slider-val-badge">0.35</span>
+            </div>
+            <input type="range" id="weight-sim" class="slider-input" min="0" max="1" step="0.05" value="0.35">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <span>w2 Recency</span>
+              <span id="val-rec" class="slider-val-badge">0.20</span>
+            </div>
+            <input type="range" id="weight-rec" class="slider-input" min="0" max="1" step="0.05" value="0.20">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <span>w3 Frequency</span>
+              <span id="val-freq" class="slider-val-badge">0.15</span>
+            </div>
+            <input type="range" id="weight-freq" class="slider-input" min="0" max="1" step="0.05" value="0.15">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <span>w4 Co-occurrence</span>
+              <span id="val-cooc" class="slider-val-badge">0.15</span>
+            </div>
+            <input type="range" id="weight-cooc" class="slider-input" min="0" max="1" step="0.05" value="0.15">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <span>w5 Structure</span>
+              <span id="val-struct" class="slider-val-badge">0.15</span>
+            </div>
+            <input type="range" id="weight-struct" class="slider-input" min="0" max="1" step="0.05" value="0.15">
+          </div>
+
+          <div style="margin-top: 20px;">
+            <label style="font-size: 13px; font-weight: 800; color: var(--text-main); display: block; margin-bottom: 8px;">Test Query / Error String</label>
+            <textarea id="sim-query-input" rows="3" class="graph-search-box" style="width: 100%; height: auto;" placeholder="Enter error message...">ValueError: Invalid timeout value: MAX_TIMEOUT cannot be non-positive</textarea>
+          </div>
+        </div>
+
+        <!-- Tables View -->
+        <div style="display: flex; flex-direction: column; gap: 20px;">
+          <div class="rankings-table-container">
+            <h4 style="font-size: 16px; font-weight: 900; color: var(--text-main); margin-bottom: 14px; display: flex; align-items: center; gap: 8px;">
+              <span style="background: var(--color-yellow); color: #000; border: 1.5px solid #000; border-radius: 6px; padding: 2px 6px; box-shadow: 1.5px 1.5px 0 #000;">🌟</span> Full CausalDebug Ranked Candidates
+            </h4>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Rank</th>
+                  <th>Root Cause ID</th>
+                  <th>Label</th>
+                  <th>Score</th>
+                  <th>Struct</th>
+                  <th>Recency</th>
+                  <th>Cosine Sim</th>
+                </tr>
+              </thead>
+              <tbody id="table-full-rankings"></tbody>
+            </table>
+          </div>
+
+          <div class="rankings-table-container">
+            <h4 style="font-size: 16px; font-weight: 900; color: var(--text-main); margin-bottom: 14px; display: flex; align-items: center; gap: 8px;">
+              <span style="background: var(--color-mint); color: #000; border: 1.5px solid #000; border-radius: 6px; padding: 2px 6px; box-shadow: 1.5px 1.5px 0 #000;">🏗️</span> Structural-Only Ablation Candidates
+            </h4>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Rank</th>
+                  <th>Root Cause ID</th>
+                  <th>Label</th>
+                  <th>Score</th>
+                  <th>Struct</th>
+                  <th>Recency</th>
+                  <th>Cosine Sim</th>
+                </tr>
+              </thead>
+              <tbody id="table-struct-rankings"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================================================================== -->
+    <!-- Tab 3: Benchmark Analytics Visualizations                            -->
+    <!-- ==================================================================== -->
+    <section id="tab-analytics" class="tab-content">
+      <div style="margin-bottom: 20px;">
+        <h2 style="font-size: 24px; font-weight: 900; margin-bottom: 6px; color: var(--text-main);">📊 IEEE Benchmark Performance Analytics</h2>
+        <p style="color: var(--text-muted); font-size: 14px; font-weight: 600;">
+          Live benchmark evaluation results captured from real Gemini 2.5 Flash API autonomous coding agent executions.
+        </p>
+      </div>
+
+      <!-- KPI Summary Cards -->
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-label">Token Savings <span>📉</span></div>
+          <div class="metric-value green" id="kpi-tok-saving">--%</div>
+          <div class="metric-sub">Baseline vs CausalDebug</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Fix Speedup Time <span>⚡</span></div>
+          <div class="metric-value cyan" id="kpi-speedup">--%</div>
+          <div class="metric-sub">Wall-Clock Seconds Reduction</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Pass@1 Resolution <span>🎯</span></div>
+          <div class="metric-value purple" id="kpi-pass-rate">100%</div>
+          <div class="metric-sub">5/5 Complex Bugs Resolved</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Total API Spend <span>💰</span></div>
+          <div class="metric-value orange" id="kpi-total-cost">$0.0000</div>
+          <div class="metric-sub">Free Tier Quota Active</div>
+        </div>
+      </div>
+
+      <!-- Comparison Charts -->
+      <div id="analytics-charts" class="analytics-charts-grid"></div>
+
+      <!-- Raw Dataset Table -->
+      <div class="rankings-table-container">
+        <h4 style="font-size: 16px; font-weight: 900; color: var(--text-main); margin-bottom: 14px; display: flex; align-items: center; gap: 8px;">
+          <span style="background: var(--color-cyan); color: #000; border: 1.5px solid #000; border-radius: 6px; padding: 2px 6px; box-shadow: 1.5px 1.5px 0 #000;">📄</span> Benchmark Dataset Log (<code>results.csv</code>)
+        </h4>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Task Instance</th>
+              <th>Condition</th>
+              <th>Status</th>
+              <th>Tokens</th>
+              <th>Duration</th>
+              <th>Cost ($)</th>
+            </tr>
+          </thead>
+          <tbody id="table-analytics-raw"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ==================================================================== -->
+    <!-- Tab 4: Live Event Stream Tailer                                      -->
+    <!-- ==================================================================== -->
+    <section id="tab-events" class="tab-content">
+      <div style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center;">
+        <div>
+          <h2 style="font-size: 22px; font-weight: 700; margin-bottom: 6px;">📜 Live Event Stream Log Tailer</h2>
+          <p style="color: var(--text-muted); font-size: 14px;">Real-time JSONL event log stream captured from AI Coding Agent interceptors (`data/events.jsonl`).</p>
+        </div>
+        <button class="action-btn" onclick="initEvents()">
+          <span>🔄</span> Refresh Events
+        </button>
+      </div>
+
+      <div class="terminal-window" id="event-stream-container">
+        <div style="color: #64748b;">Loading live event stream...</div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ====================================================================== -->
+  <!-- Slide-out Node Detail & Code Diff Drawer                               -->
+  <!-- ====================================================================== -->
+  <aside id="node-drawer" class="node-drawer">
+    <div class="drawer-header">
+      <div class="drawer-title-group">
+        <div id="drawer-node-type" style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px;">ENTITY</div>
+        <h3 id="drawer-node-id" style="font-size: 17px; word-break: break-all;">node_id</h3>
+      </div>
+      <button id="close-drawer" class="close-drawer-btn" title="Close (Esc)">✕</button>
+    </div>
+
+    <!-- Metadata Section -->
+    <div id="drawer-metadata"></div>
+
+    <!-- Code / Diff Section -->
+    <div id="drawer-code-block"></div>
+  </aside>
+
+  <!-- Application Scripts -->
+  <script src="/static/js/graph.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

@@ -1,5 +1,16 @@
 import os
 import sys
+
+# Force UTF-8 encoding across all Windows stdout/stderr streams and subprocesses
+os.environ["PYTHONUTF8"] = "1"
+os.environ["PYTHONIOENCODING"] = "utf-8"
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
 import csv
 import time
 import datetime
@@ -8,8 +19,16 @@ import logging
 from pathlib import Path
 from typing import Any
 
-import litellm
-litellm.set_verbose = True  # Enable verbose LiteLLM logging for real per-call latency tracking
+try:
+    import litellm
+    litellm.set_verbose = True  # Enable verbose LiteLLM logging for real per-call latency tracking
+except ModuleNotFoundError:
+    print("\n❌ Virtual environment not active!")
+    print("Please run the command using the project virtual environment:\n")
+    print("   .\\.venv\\Scripts\\python experiments/engine.py --task <task_id> --condition <condition>\n")
+    print("OR activate the virtual environment first:")
+    print("   .\\.venv\\Scripts\\Activate.ps1\n")
+    sys.exit(1)
 
 repo_root = Path(__file__).parent.parent
 if str(repo_root) not in sys.path:
@@ -255,3 +274,68 @@ def save_result_row(csv_path: Path, record: dict[str, Any]) -> None:
         if not file_exists:
             writer.writeheader()
         writer.writerow(clean_record)
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    from scripts.setup_phase6_hard_bench import create_hard_task_fixtures
+    from scripts.run_and_save_all import reset_task_files
+
+    parser = argparse.ArgumentParser(description="Run a single CausalDebug benchmark task manually.")
+    parser.add_argument("--task", type=str, required=True, help="Task ID or substring (e.g. hard_task_1_cross_file_config_overflow, hard_task_1, task_1)")
+    parser.add_argument("--condition", type=str, required=True, choices=["baseline", "causaldebug", "structural_only"], help="Evaluation condition")
+    parser.add_argument("--model", type=str, default="gemini/gemini-2.5-flash-lite", help="Model name (default: gemini/gemini-2.5-flash-lite)")
+    parser.add_argument("--out-csv", type=Path, default=repo_root / "experiments" / "results" / "results.csv", help="Output CSV path")
+
+    args = parser.parse_args()
+
+    # Ensure hard task fixtures and graph DB are initialized
+    create_hard_task_fixtures()
+
+    tasks_file = repo_root / "data" / "swebench_subsample_5.json"
+    tasks = json.loads(tasks_file.read_text(encoding="utf-8"))
+
+    # Match task ID by exact match or substring
+    matched_task = None
+    for t in tasks:
+        if args.task.lower() in t["instance_id"].lower() or t["instance_id"].lower() in args.task.lower():
+            matched_task = t
+            break
+
+    if not matched_task:
+        available_ids = [t["instance_id"] for t in tasks]
+        print(f"❌ Error: Task '{args.task}' not found. Available tasks:\n" + "\n".join(f"  - {tid}" for tid in available_ids))
+        sys.exit(1)
+
+    db_path = repo_root / "data" / "real_causaldebug_bench.db"
+    reset_task_files(matched_task)
+
+    print("=" * 80)
+    print(f"🚀 EXECUTING SINGLE BENCHMARK TASK")
+    print(f"   Task:      {matched_task['instance_id']}")
+    print(f"   Condition: {args.condition}")
+    print(f"   Model:     {args.model}")
+    print("=" * 80 + "\n")
+
+    res = run_benchmark_task(
+        task=matched_task,
+        condition=args.condition,
+        db_path=db_path,
+        model_name=args.model,
+    )
+
+    save_result_row(args.out_csv, res)
+
+    print("\n" + "=" * 80)
+    print("📊 RESULT METRICS:")
+    print(f"   Instance ID:     {res['instance_id']}")
+    print(f"   Condition:       {res['condition']}")
+    print(f"   Resolved:        {res['resolved']}")
+    print(f"   Total Tokens:    {res['total_tokens']} (Input: {res['tokens_input']}, Output: {res['tokens_output']})")
+    print(f"   Wall Clock Sec:  {res['wall_clock_sec']}s")
+    print(f"   Agent Turns:     {res['agent_turns']}")
+    print(f"   API Cost USD:    ${res['api_cost_usd']:.6f}")
+    print(f"   Saved To CSV:    {args.out_csv}")
+    print("=" * 80)
+
