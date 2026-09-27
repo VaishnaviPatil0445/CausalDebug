@@ -1,0 +1,8 @@
+# Normalise line endings to LF in the repo; Windows checkouts get CRLF
+* text=auto
+*.py text eol=lf
+*.sql text eol=lf
+*.md  text eol=lf
+*.txt text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
