@@ -9,7 +9,6 @@ description = "Causal knowledge graph for AI coding-agent failures — IEEE rese
 requires-python = ">=3.10"
 dependencies = [
     "sentence-transformers>=2.7.0",
-    "numpy>=2.0",
     "aider-chat>=0.40.0",
     "swebench>=2.0.0",
     "streamlit>=1.35.0",
