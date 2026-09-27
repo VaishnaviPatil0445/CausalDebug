@@ -527,3 +527,16 @@ function resetGraphView() {
     if (searchInput) searchInput.value = '';
   }
 }
+
+// Automatically resize Cytoscape canvas when window is resized
+let resizeTimeout = null;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimeout);
+  resizeTimeout = setTimeout(() => {
+    if (cy) {
+      cy.resize();
+      cy.fit(40);
+    }
+  }, 100);
+});
+
