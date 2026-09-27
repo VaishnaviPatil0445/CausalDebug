@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS fixes (
     diff_text   TEXT    NOT NULL DEFAULT '',
     session_id  TEXT    NOT NULL DEFAULT 'default',
     timestamp   TEXT    NOT NULL,
+    commit_hash TEXT,
     embedding   BLOB
 );
 

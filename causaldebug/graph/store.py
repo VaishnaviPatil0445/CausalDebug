@@ -8,7 +8,7 @@ Responsibilities:
   - Generic upsert_node() and upsert_edge() with conflict handling
     (frequency increment and last_seen update).
   - Graph queries: get_edges_for_file(), get_fixes_for_error_signature(),
-    get_dependency_neighbors().
+    get_dependency_neighbors(), walk_causal_chain().
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import numpy as np
 from causaldebug.graph.schema import (
     CommitNode, FileNode, ErrorNode, RootCauseNode, FixNode, SessionNode, Edge,
     Commit, File, Error, RootCause, Fix, Session,
-    EDGE_CAUSED, EDGE_FIXED_BY, EDGE_FIX_TOUCHED, EDGE_DEPENDS_ON, EDGE_CO_OCCURRED_WITH,
+    EDGE_CAUSED, EDGE_FIXED_BY, EDGE_FIX_TOUCHED, EDGE_DEPENDS_ON, EDGE_CO_OCCURRED_WITH, EDGE_RESULTED_IN,
 )
 
 logger = logging.getLogger(__name__)
@@ -176,21 +176,23 @@ class GraphStore:
             return rcid
 
         elif ntype in ("fix", "fixes"):
-            fid  = data.get("fix_id") or "unknown"
-            diff = data.get("diff") or data.get("diff_text") or ""
-            sid  = data.get("session_id", "default")
-            ts   = data.get("timestamp", now)
-            emb  = data.get("embedding")
+            fid   = data.get("fix_id") or "unknown"
+            diff  = data.get("diff") or data.get("diff_text") or ""
+            sid   = data.get("session_id", "default")
+            ts    = data.get("timestamp", now)
+            chash = data.get("commit_hash")
+            emb   = data.get("embedding")
             self._con.execute(
-                """INSERT INTO fixes(fix_id, diff, diff_text, session_id, timestamp, embedding)
-                   VALUES(?,?,?,?,?,?)
+                """INSERT INTO fixes(fix_id, diff, diff_text, session_id, timestamp, commit_hash, embedding)
+                   VALUES(?,?,?,?,?,?,?)
                    ON CONFLICT(fix_id) DO UPDATE SET
                      diff=excluded.diff,
                      diff_text=excluded.diff_text,
                      session_id=excluded.session_id,
                      timestamp=excluded.timestamp,
+                     commit_hash=COALESCE(excluded.commit_hash, fixes.commit_hash),
                      embedding=COALESCE(excluded.embedding, fixes.embedding)""",
-                (fid, diff, diff, sid, ts, _emb_to_blob(emb))
+                (fid, diff, diff, sid, ts, chash, _emb_to_blob(emb))
             )
             self._con.commit()
             return fid
@@ -263,7 +265,7 @@ class GraphStore:
         )
 
     # ------------------------------------------------------------------
-    # Query Functions Required by Prompt
+    # Query Functions Required by Prompts
     # ------------------------------------------------------------------
 
     def get_edges_for_file(self, file_path: str) -> list[sqlite3.Row]:
@@ -301,6 +303,67 @@ class GraphStore:
             (node_id, node_id)
         ).fetchall()
         return [r[0] for r in rows]
+
+    def walk_causal_chain(self, commit_hash: str) -> dict[str, Any]:
+        """
+        Walks the full causal chain connected to a Commit:
+        Commit -> File -> Error -> RootCause -> Fix -> RESULTED_IN -> Commit
+        """
+        commit = self._con.execute(
+            "SELECT * FROM commits WHERE commit_hash=?", (commit_hash,)
+        ).fetchone()
+
+        fix = self._con.execute(
+            """SELECT f.* FROM fixes f
+               LEFT JOIN edges e ON (e.src_id = f.fix_id AND e.relation = 'RESULTED_IN' AND e.dst_id = ?)
+               WHERE f.commit_hash = ? OR e.dst_id = ?""",
+            (commit_hash, commit_hash, commit_hash)
+        ).fetchone()
+
+        error = None
+        root_cause = None
+        if fix:
+            fix_id = fix["fix_id"]
+            err_row = self._con.execute(
+                """SELECT err.* FROM errors err
+                   JOIN edges e ON (e.src_id = err.error_id AND e.dst_id = ? AND e.relation = 'FIXED_BY')""",
+                (fix_id,)
+            ).fetchone()
+            if err_row:
+                error = err_row
+
+            rc_row = self._con.execute(
+                """SELECT rc.* FROM root_causes rc
+                   JOIN edges e ON (e.src_id = rc.rc_id AND e.dst_id = ?)""",
+                (fix_id,)
+            ).fetchone()
+            if not rc_row and error:
+                rc_row = self._con.execute(
+                    """SELECT rc.* FROM root_causes rc
+                       JOIN edges e ON (e.src_id = ? AND e.dst_id = rc.rc_id AND e.relation = 'ERROR_HAS_ROOT_CAUSE')""",
+                    (error["error_id"],)
+                ).fetchone()
+            if rc_row:
+                root_cause = rc_row
+
+        fix_id_val = fix["fix_id"] if fix else ""
+        files = self._con.execute(
+            """SELECT DISTINCT f.* FROM files f
+               JOIN edges e ON (
+                   (e.src_id = ? AND e.dst_id = f.path) OR
+                   (e.src_id = ? AND e.dst_id = f.path) OR
+                   (e.dst_id = ? AND e.src_id = f.path)
+               )""",
+            (commit_hash, fix_id_val, fix_id_val)
+        ).fetchall()
+
+        return {
+            "commit": dict(commit) if commit else None,
+            "fix": dict(fix) if fix else None,
+            "error": dict(error) if error else None,
+            "root_cause": dict(root_cause) if root_cause else None,
+            "files": [dict(f) for f in files],
+        }
 
     # ------------------------------------------------------------------
     # Legacy / Backwards Compatibility Dataclass Upserts

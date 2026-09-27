@@ -6,10 +6,10 @@ Consumes raw execution events (and high-level events) to update the causal graph
 Key features:
   - Detects failures (non-zero exit code, stack-trace regex, pytest failure).
   - Detects successes (zero exit code / test pass following an error + edit).
-  - Upserts Error, Fix, RootCause nodes and CAUSED, FIXED_BY, FIX_TOUCHED,
-    DEPENDS_ON, and CO_OCCURRED_WITH edges using GraphStore.
+  - Captures Git commits produced by Aider after a successful fix.
+  - Upserts Commit, Error, Fix, RootCause nodes and CAUSED, FIXED_BY, FIX_TOUCHED,
+    RESULTED_IN, DEPENDS_ON, and CO_OCCURRED_WITH edges using GraphStore.
   - AST-based Python import parser to build DEPENDS_ON edges.
-  - Co-occurrence edges between files read in the same session before a fix.
 """
 
 from __future__ import annotations
@@ -19,13 +19,16 @@ import json
 import uuid
 import logging
 import re
+import subprocess
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Any, Union
 
 from causaldebug.graph.schema import (
     CommitNode, FileNode, ErrorNode, RootCauseNode, FixNode, Edge,
-    EDGE_CAUSED, EDGE_FIXED_BY, EDGE_FIX_TOUCHED, EDGE_DEPENDS_ON, EDGE_CO_OCCURRED_WITH,
+    EDGE_CAUSED, EDGE_FIXED_BY, EDGE_FIX_TOUCHED, EDGE_DEPENDS_ON,
+    EDGE_CO_OCCURRED_WITH, EDGE_RESULTED_IN,
     EDGE_COMMIT_TOUCHES_FILE, EDGE_FILE_CAUSES_ERROR,
     EDGE_ERROR_HAS_ROOT_CAUSE, EDGE_ROOT_CAUSE_HAS_FIX,
 )
@@ -56,6 +59,51 @@ class _Embedder:
         import numpy as np
         vec = self._model.encode(text, convert_to_numpy=True)
         return vec.astype(np.float32)
+
+
+# ---------------------------------------------------------------------------
+# Git Commit Capture Helper
+# ---------------------------------------------------------------------------
+
+def capture_latest_git_commit(repo_dir: Union[Path, str] = ".") -> Optional[dict[str, Any]]:
+    """
+    Captures the latest git commit information from repo_dir using git log.
+    Returns dict with commit_hash, message, timestamp, files.
+    """
+    try:
+        res = subprocess.run(
+            ["git", "log", "-1", "--format=%H|%s|%ct", "--name-only"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        output = res.stdout.strip()
+        if not output:
+            return None
+
+        lines = output.splitlines()
+        header = lines[0].split("|")
+        if len(header) < 3:
+            return None
+
+        commit_hash, message, epoch_str = header[0], header[1], header[2]
+        files = [l.strip() for l in lines[1:] if l.strip()]
+
+        try:
+            ts = datetime.fromtimestamp(int(epoch_str), tz=timezone.utc).isoformat()
+        except Exception:
+            ts = datetime.now(timezone.utc).isoformat()
+
+        return {
+            "commit_hash": commit_hash,
+            "message": message,
+            "timestamp": ts,
+            "files": files,
+        }
+    except Exception as exc:
+        logger.debug("Failed to capture git commit: %s", exc)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -184,9 +232,10 @@ class GraphUpdater:
     Processes raw event logs (and legacy events) and maintains the causal graph.
     """
 
-    def __init__(self, store: GraphStore, embed: bool = True) -> None:
-        self.store = store
-        self.embed = embed
+    def __init__(self, store: GraphStore, embed: bool = True, repo_dir: Union[Path, str] = ".") -> None:
+        self.store    = store
+        self.embed    = embed
+        self.repo_dir = Path(repo_dir)
 
         # Session tracking state
         self._read_files_session: dict[str, set[str]] = defaultdict(set)
@@ -205,12 +254,10 @@ class GraphUpdater:
 
     def process_event(self, event: dict[str, Any]) -> None:
         """Processes either a raw_event or a structured event."""
-        # 1. Raw event format from interceptor.py / SQLite raw_events
         if "tool_name" in event:
             self._handle_raw_event(event)
             return
 
-        # 2. Legacy event format
         kind = event.get("kind")
         handlers = {
             "commit":       self._handle_commit,
@@ -338,12 +385,18 @@ class GraphUpdater:
 
                 if error_id and last_edit:
                     fix_id = str(uuid.uuid4())
+
+                    # Check for git commit info (passed in event or captured via git log)
+                    commit_info = event.get("git_commit") or capture_latest_git_commit(self.repo_dir)
+                    commit_hash = commit_info["commit_hash"] if commit_info else None
+
                     fix_node = FixNode(
-                        fix_id     = fix_id,
-                        diff       = last_edit["diff"],
-                        session_id = session_id,
-                        timestamp  = timestamp,
-                        embedding  = self._emb(last_edit["diff"]),
+                        fix_id      = fix_id,
+                        diff        = last_edit["diff"],
+                        session_id  = session_id,
+                        timestamp   = timestamp,
+                        commit_hash = commit_hash,
+                        embedding   = self._emb(last_edit["diff"]),
                     )
                     self.store.upsert_fix(fix_node)
 
@@ -366,6 +419,43 @@ class GraphUpdater:
                         source_type="fixes",
                         target_type="files",
                     )
+
+                    # If git commit exists: Link Commit, RESULTED_IN, and FIX_TOUCHED
+                    if commit_info:
+                        chash = commit_info["commit_hash"]
+                        c_files = commit_info.get("files") or [last_edit["file"]]
+
+                        cnode = CommitNode(
+                            commit_hash = chash,
+                            message     = commit_info.get("message", "Aider fix commit"),
+                            session_id  = session_id,
+                            timestamp   = commit_info.get("timestamp", timestamp),
+                            files       = c_files,
+                            embedding   = self._emb(commit_info.get("message", "")),
+                        )
+                        self.store.upsert_commit(cnode)
+
+                        # Link Fix -> Commit via RESULTED_IN
+                        self.store.upsert_edge(
+                            source_id=fix_id,
+                            target_id=chash,
+                            relation=EDGE_RESULTED_IN,
+                            outcome="success",
+                            source_type="fixes",
+                            target_type="commits",
+                        )
+
+                        # Link Commit -> Files via FIX_TOUCHED (and COMMIT_TOUCHES_FILE)
+                        for fpath in c_files:
+                            self.store.upsert_node("File", {"path": fpath, "session_id": session_id})
+                            self.store.upsert_edge(
+                                source_id=chash,
+                                target_id=fpath,
+                                relation=EDGE_FIX_TOUCHED,
+                                outcome="success",
+                                source_type="commits",
+                                target_type="files",
+                            )
 
                     # Add CO_OCCURRED_WITH edges between files read in session before fix
                     read_files = sorted(list(self._read_files_session[session_id]))
@@ -472,10 +562,10 @@ class GraphUpdater:
 # Replay Helper
 # ---------------------------------------------------------------------------
 
-def process_raw_events(store: GraphStore, embed: bool = False) -> int:
+def process_raw_events(store: GraphStore, embed: bool = False, repo_dir: Union[Path, str] = ".") -> int:
     """Processes all unhandled raw_events from SQLite into graph nodes/edges."""
     rows = store._con.execute("SELECT * FROM raw_events ORDER BY event_id ASC").fetchall()
-    updater = GraphUpdater(store, embed=embed)
+    updater = GraphUpdater(store, embed=embed, repo_dir=repo_dir)
     for r in rows:
         updater.process_event(dict(r))
     return len(rows)

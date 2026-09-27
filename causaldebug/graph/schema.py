@@ -8,15 +8,16 @@ Nodes:
   File       — path, session_id
   Error      — error_id / signature, stack_trace, source, timestamp, session_id
   RootCause  — rc_id / description / label, session_id
-  Fix        — fix_id / diff, timestamp, session_id
+  Fix        — fix_id / diff, timestamp, session_id, commit_hash
   Session    — session_id, agent_name, timestamp
 
 Edge relations:
   CAUSED            (File/Commit → Error)
   FIXED_BY          (Error/RootCause → Fix)
-  FIX_TOUCHED       (Fix → File)
+  FIX_TOUCHED       (Fix/Commit → File)
   DEPENDS_ON        (File → File or Node → Node)
   CO_OCCURRED_WITH  (Error → Error)
+  RESULTED_IN       (Fix → Commit)
 """
 
 from __future__ import annotations
@@ -89,12 +90,13 @@ class RootCauseNode:
 
 @dataclass
 class FixNode:
-    fix_id:     str
-    diff:       str = ""
-    diff_text:  str = ""
-    session_id: str = "default"
-    timestamp:  str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    embedding:  Optional[bytes] = None
+    fix_id:      str
+    diff:        str = ""
+    diff_text:   str = ""
+    session_id:  str = "default"
+    timestamp:   str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    commit_hash: Optional[str] = None
+    embedding:   Optional[bytes] = None
 
     def __post_init__(self):
         if not self.diff:
@@ -156,6 +158,7 @@ EDGE_FIXED_BY         = "FIXED_BY"
 EDGE_FIX_TOUCHED      = "FIX_TOUCHED"
 EDGE_DEPENDS_ON       = "DEPENDS_ON"
 EDGE_CO_OCCURRED_WITH = "CO_OCCURRED_WITH"
+EDGE_RESULTED_IN      = "RESULTED_IN"
 
 # Legacy edge relation constants
 EDGE_COMMIT_TOUCHES_FILE  = "COMMIT_TOUCHES_FILE"

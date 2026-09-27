@@ -2,10 +2,10 @@
 tests/test_update.py
 ====================
 Tests GraphUpdater processing raw execution events and structured events.
-Includes synthetic raw_events sequence test:
-(read A -> edit A -> terminal fails -> edit A -> terminal passes)
-asserting 1 Error node, 1 Fix node with outcome=success, and 1 FIXED_BY edge.
-Also tests AST import parser and co-occurrence edges.
+Includes synthetic raw_events sequence test with git commit capture:
+(read A -> edit A -> terminal fails -> edit A -> terminal passes -> git commit created)
+asserting the full chain Commit -> File -> Error -> RootCause -> Fix can be
+walked with a single query, and that Commit links back to the Fix it produced.
 """
 
 import json
@@ -26,22 +26,27 @@ def store(tmp_path):
     s.close()
 
 
-def test_synthetic_raw_events_sequence(store):
+def test_synthetic_raw_events_sequence_with_commit(store):
     """
-    Synthetic sequence required by Phase 3:
+    Synthetic sequence:
       1. read A (file_read: file_A.py)
       2. edit A (edit_apply: file_A.py)
       3. terminal fails (shell_exec: pytest fails with AssertionError)
       4. edit A (edit_apply: file_A.py fix)
-      5. terminal passes (shell_exec: pytest 1 passed)
+      5. terminal passes (shell_exec: pytest 1 passed) + Git commit created
 
     Asserts:
-      - Exactly 1 Error node
-      - Exactly 1 Fix node with outcome=success
-      - Exactly 1 FIXED_BY edge linking Error -> Fix
+      - 1 Commit node created
+      - 1 Error node created
+      - 1 RootCause node created
+      - 1 Fix node created with outcome=success and commit_hash link
+      - RESULTED_IN edge links Fix -> Commit
+      - FIX_TOUCHED edge links Commit -> file_A.py
+      - Single query walk_causal_chain(commit_hash) returns full chain!
     """
     updater = GraphUpdater(store, embed=False)
-    session_id = "synthetic_session"
+    session_id = "synthetic_commit_session"
+    fake_commit_hash = "abc123456789def0"
 
     # Step 1: Read A
     updater.process_event({
@@ -82,7 +87,7 @@ def test_synthetic_raw_events_sequence(store):
         "session_id": session_id,
     })
 
-    # Step 5: Terminal passes
+    # Step 5: Terminal passes with Git commit info
     updater.process_event({
         "tool_name": "shell_exec",
         "arguments": json.dumps({"command": "pytest test_a.py"}),
@@ -90,33 +95,56 @@ def test_synthetic_raw_events_sequence(store):
             "exit_code": 0,
             "output": "test_a.py . [100%]\n1 passed in 0.05s",
         }),
+        "git_commit": {
+            "commit_hash": fake_commit_hash,
+            "message": "fix: correct addition operator in file_A.py",
+            "timestamp": "2025-01-01T00:04:00Z",
+            "files": ["file_A.py"],
+        },
         "timestamp": "2025-01-01T00:04:00Z",
         "session_id": session_id,
     })
 
     # --- Assertions ---
-    errors = store._con.execute("SELECT * FROM errors").fetchall()
-    assert len(errors) == 1
-    assert "AssertionError" in errors[0]["signature"] or "FAILED" in errors[0]["signature"]
+    # 1. Commit Node
+    commit_row = store._con.execute("SELECT * FROM commits WHERE commit_hash=?", (fake_commit_hash,)).fetchone()
+    assert commit_row is not None
+    assert commit_row["message"] == "fix: correct addition operator in file_A.py"
 
-    fixes = store._con.execute("SELECT * FROM fixes").fetchall()
-    assert len(fixes) == 1
-    assert "return a + b" in fixes[0]["diff"]
+    # 2. Fix Node linked to Commit
+    fix_row = store._con.execute("SELECT * FROM fixes WHERE commit_hash=?", (fake_commit_hash,)).fetchone()
+    assert fix_row is not None
+    assert "return a + b" in fix_row["diff"]
 
-    fixed_by_edges = store._con.execute(
-        "SELECT * FROM edges WHERE relation='FIXED_BY'"
-    ).fetchall()
-    assert len(fixed_by_edges) == 1
-    assert fixed_by_edges[0]["src_id"] == errors[0]["error_id"]
-    assert fixed_by_edges[0]["dst_id"] == fixes[0]["fix_id"]
-    assert fixed_by_edges[0]["outcome"] == "success"
+    # 3. RESULTED_IN Edge
+    res_edge = store._con.execute(
+        "SELECT * FROM edges WHERE relation='RESULTED_IN' AND src_id=? AND dst_id=?",
+        (fix_row["fix_id"], fake_commit_hash)
+    ).fetchone()
+    assert res_edge is not None
+    assert res_edge["outcome"] == "success"
+
+    # 4. FIX_TOUCHED Edge from Commit -> file_A.py
+    touch_edge = store._con.execute(
+        "SELECT * FROM edges WHERE relation='FIX_TOUCHED' AND src_id=? AND dst_id='file_A.py'",
+        (fake_commit_hash,)
+    ).fetchone()
+    assert touch_edge is not None
+
+    # 5. Single Query Walk Causal Chain!
+    chain = store.walk_causal_chain(fake_commit_hash)
+    assert chain["commit"]["commit_hash"] == fake_commit_hash
+    assert chain["fix"]["fix_id"] == fix_row["fix_id"]
+    assert chain["error"] is not None
+    assert "AssertionError" in chain["error"]["signature"] or "FAILED" in chain["error"]["signature"]
+    assert chain["root_cause"] is not None
+    assert len(chain["files"]) >= 1
 
 
 def test_cooccurrence_edges_for_read_files(store):
     updater = GraphUpdater(store, embed=False)
     session_id = "cooccur_session"
 
-    # Read File A and File B
     updater.process_event({
         "tool_name": "file_read",
         "arguments": json.dumps({"filename": "file_A.py"}),
@@ -132,20 +160,17 @@ def test_cooccurrence_edges_for_read_files(store):
         "session_id": session_id,
     })
 
-    # Edit B, fail, edit B, pass
     updater.process_event({"tool_name": "edit_apply", "arguments": json.dumps({"filename": "file_B.py", "diff": "d1"}), "result_summary": "{}", "timestamp": "t1", "session_id": session_id})
     updater.process_event({"tool_name": "shell_exec", "arguments": json.dumps({"cmd": "pytest"}), "result_summary": json.dumps({"exit_code": 1, "output": "AssertionError"}), "timestamp": "t2", "session_id": session_id})
     updater.process_event({"tool_name": "edit_apply", "arguments": json.dumps({"filename": "file_B.py", "diff": "d2"}), "result_summary": "{}", "timestamp": "t3", "session_id": session_id})
     updater.process_event({"tool_name": "shell_exec", "arguments": json.dumps({"cmd": "pytest"}), "result_summary": json.dumps({"exit_code": 0, "output": "1 passed"}), "timestamp": "t4", "session_id": session_id})
 
-    # CO_OCCURRED_WITH edge created between file_A.py and file_B.py
     co_edges = store._con.execute("SELECT * FROM edges WHERE relation='CO_OCCURRED_WITH'").fetchall()
     assert len(co_edges) == 1
     assert {co_edges[0]["src_id"], co_edges[0]["dst_id"]} == {"file_A.py", "file_B.py"}
 
 
 def test_ast_import_parser(tmp_path, store):
-    # Create toy python files with imports
     mod_b = tmp_path / "helper.py"
     mod_b.write_text("def assist(): pass\n", encoding="utf-8")
 
