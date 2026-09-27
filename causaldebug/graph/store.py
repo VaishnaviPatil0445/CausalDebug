@@ -4,27 +4,29 @@ graph/store.py
 SQLite persistence layer for the causal knowledge graph.
 
 Responsibilities:
-  - Open / initialise the SQLite database (run migrations.sql on first use).
-  - CRUD operations for all node and edge types.
-  - Embedding serialisation / deserialisation (numpy float32 ↔ BLOB).
-  - Fetch helpers used by scoring/*.py modules.
-
-This module is intentionally NOT responsible for deciding what to insert —
-that logic lives in graph/update.py.
+  - Open / initialise SQLite database (applies migrations.sql).
+  - Generic upsert_node() and upsert_edge() with conflict handling
+    (frequency increment and last_seen update).
+  - Graph queries: get_edges_for_file(), get_fixes_for_error_signature(),
+    get_dependency_neighbors().
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
-import struct
 import logging
+from dataclasses import is_dataclass, asdict
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Any
+from typing import Optional, Any, Union
 
 import numpy as np
 
 from causaldebug.graph.schema import (
-    CommitNode, FileNode, ErrorNode, RootCauseNode, FixNode, Edge,
+    CommitNode, FileNode, ErrorNode, RootCauseNode, FixNode, SessionNode, Edge,
+    Commit, File, Error, RootCause, Fix, Session,
+    EDGE_CAUSED, EDGE_FIXED_BY, EDGE_FIX_TOUCHED, EDGE_DEPENDS_ON, EDGE_CO_OCCURRED_WITH,
 )
 
 logger = logging.getLogger(__name__)
@@ -54,16 +56,17 @@ def _blob_to_emb(blob: Optional[bytes]) -> Optional[np.ndarray]:
 
 class GraphStore:
     """
-    Single connection to the SQLite causal graph DB.
+    SQLite causal graph persistence.
 
     Usage::
         store = GraphStore(Path("causaldebug.db"))
-        store.upsert_commit(CommitNode(...))
-        store.add_edge(Edge(...))
+        store.upsert_node("File", {"path": "main.py"})
+        store.upsert_edge("main.py", "utils.py", "DEPENDS_ON")
+        neighbors = store.get_dependency_neighbors("main.py")
         store.close()
     """
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Union[str, Path]) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._con = sqlite3.connect(str(self.db_path), check_same_thread=False)
@@ -81,89 +84,255 @@ class GraphStore:
         self._con.commit()
 
     # ------------------------------------------------------------------
-    # Upsert nodes
+    # Generic Node Upsert
     # ------------------------------------------------------------------
 
-    def upsert_commit(self, node: CommitNode) -> None:
-        import json
-        self._con.execute(
-            """INSERT INTO commits(commit_hash, message, session_id, timestamp, files_json, embedding)
-               VALUES(?,?,?,?,?,?)
-               ON CONFLICT(commit_hash) DO UPDATE SET
-                 message=excluded.message,
-                 embedding=excluded.embedding""",
-            (node.commit_hash, node.message, node.session_id, node.timestamp,
-             json.dumps(node.files), _emb_to_blob(node.embedding))
-        )
-        self._con.commit()
+    def upsert_node(self, node_type: str, node_data: Union[dict, Any]) -> str:
+        """
+        Upsert any node type. node_type can be:
+        'Commit', 'File', 'Error', 'RootCause', 'Fix', 'Session'
+        """
+        data = asdict(node_data) if is_dataclass(node_data) else dict(node_data)
+        ntype = node_type.lower()
+        now = datetime.now(timezone.utc).isoformat()
 
-    def upsert_file(self, node: FileNode) -> None:
-        self._con.execute(
-            """INSERT INTO files(path, session_id, embedding)
-               VALUES(?,?,?)
-               ON CONFLICT(path) DO UPDATE SET
-                 embedding=excluded.embedding""",
-            (node.path, node.session_id, _emb_to_blob(node.embedding))
-        )
-        self._con.commit()
+        if ntype in ("commit", "commits"):
+            chash = data.get("commit_hash") or data.get("hash") or "unknown"
+            msg   = data.get("message", "")
+            sid   = data.get("session_id", "default")
+            ts    = data.get("timestamp", now)
+            files = data.get("files", [])
+            emb   = data.get("embedding")
+            self._con.execute(
+                """INSERT INTO commits(commit_hash, message, session_id, timestamp, files_json, embedding)
+                   VALUES(?,?,?,?,?,?)
+                   ON CONFLICT(commit_hash) DO UPDATE SET
+                     message=excluded.message,
+                     session_id=excluded.session_id,
+                     timestamp=excluded.timestamp,
+                     embedding=COALESCE(excluded.embedding, commits.embedding)""",
+                (chash, msg, sid, ts, json.dumps(files), _emb_to_blob(emb))
+            )
+            self._con.commit()
+            return chash
 
-    def upsert_error(self, node: ErrorNode) -> None:
-        self._con.execute(
-            """INSERT INTO errors(error_id, error_text, source, session_id, timestamp, embedding)
-               VALUES(?,?,?,?,?,?)
-               ON CONFLICT(error_id) DO UPDATE SET
-                 error_text=excluded.error_text,
-                 embedding=excluded.embedding""",
-            (node.error_id, node.error_text, node.source, node.session_id,
-             node.timestamp, _emb_to_blob(node.embedding))
-        )
-        self._con.commit()
+        elif ntype in ("file", "files"):
+            path = data.get("path") or "unknown"
+            sid  = data.get("session_id", "default")
+            emb  = data.get("embedding")
+            self._con.execute(
+                """INSERT INTO files(path, session_id, embedding)
+                   VALUES(?,?,?)
+                   ON CONFLICT(path) DO UPDATE SET
+                     session_id=excluded.session_id,
+                     embedding=COALESCE(excluded.embedding, files.embedding)""",
+                (path, sid, _emb_to_blob(emb))
+            )
+            self._con.commit()
+            return path
 
-    def upsert_root_cause(self, node: RootCauseNode) -> None:
-        self._con.execute(
-            """INSERT INTO root_causes(rc_id, label, session_id, embedding)
-               VALUES(?,?,?,?)
-               ON CONFLICT(rc_id) DO UPDATE SET
-                 label=excluded.label,
-                 embedding=excluded.embedding""",
-            (node.rc_id, node.label, node.session_id, _emb_to_blob(node.embedding))
-        )
-        self._con.commit()
+        elif ntype in ("error", "errors"):
+            eid   = data.get("error_id") or data.get("signature") or "unknown"
+            sig   = data.get("signature") or eid
+            stack = data.get("stack_trace") or data.get("error_text") or ""
+            text  = data.get("error_text") or stack
+            src   = data.get("source", "unknown")
+            sid   = data.get("session_id", "default")
+            ts    = data.get("timestamp", now)
+            emb   = data.get("embedding")
+            self._con.execute(
+                """INSERT INTO errors(error_id, signature, stack_trace, error_text, source, session_id, timestamp, embedding)
+                   VALUES(?,?,?,?,?,?,?,?)
+                   ON CONFLICT(error_id) DO UPDATE SET
+                     signature=excluded.signature,
+                     stack_trace=excluded.stack_trace,
+                     error_text=excluded.error_text,
+                     source=excluded.source,
+                     session_id=excluded.session_id,
+                     timestamp=excluded.timestamp,
+                     embedding=COALESCE(excluded.embedding, errors.embedding)""",
+                (eid, sig, stack, text, src, sid, ts, _emb_to_blob(emb))
+            )
+            self._con.commit()
+            return eid
 
-    def upsert_fix(self, node: FixNode) -> None:
-        self._con.execute(
-            """INSERT INTO fixes(fix_id, diff_text, session_id, timestamp, embedding)
-               VALUES(?,?,?,?,?)
-               ON CONFLICT(fix_id) DO UPDATE SET
-                 diff_text=excluded.diff_text,
-                 embedding=excluded.embedding""",
-            (node.fix_id, node.diff_text, node.session_id, node.timestamp,
-             _emb_to_blob(node.embedding))
-        )
-        self._con.commit()
+        elif ntype in ("rootcause", "root_cause", "root_causes"):
+            rcid = data.get("rc_id") or data.get("description") or "unknown"
+            desc = data.get("description") or data.get("label") or rcid
+            lbl  = data.get("label") or desc
+            sid  = data.get("session_id", "default")
+            emb  = data.get("embedding")
+            self._con.execute(
+                """INSERT INTO root_causes(rc_id, description, label, session_id, embedding)
+                   VALUES(?,?,?,?,?)
+                   ON CONFLICT(rc_id) DO UPDATE SET
+                     description=excluded.description,
+                     label=excluded.label,
+                     session_id=excluded.session_id,
+                     embedding=COALESCE(excluded.embedding, root_causes.embedding)""",
+                (rcid, desc, lbl, sid, _emb_to_blob(emb))
+            )
+            self._con.commit()
+            return rcid
+
+        elif ntype in ("fix", "fixes"):
+            fid  = data.get("fix_id") or "unknown"
+            diff = data.get("diff") or data.get("diff_text") or ""
+            sid  = data.get("session_id", "default")
+            ts   = data.get("timestamp", now)
+            emb  = data.get("embedding")
+            self._con.execute(
+                """INSERT INTO fixes(fix_id, diff, diff_text, session_id, timestamp, embedding)
+                   VALUES(?,?,?,?,?,?)
+                   ON CONFLICT(fix_id) DO UPDATE SET
+                     diff=excluded.diff,
+                     diff_text=excluded.diff_text,
+                     session_id=excluded.session_id,
+                     timestamp=excluded.timestamp,
+                     embedding=COALESCE(excluded.embedding, fixes.embedding)""",
+                (fid, diff, diff, sid, ts, _emb_to_blob(emb))
+            )
+            self._con.commit()
+            return fid
+
+        elif ntype in ("session", "sessions"):
+            sid   = data.get("session_id") or data.get("id") or "default"
+            aname = data.get("agent_name", "Aider")
+            ts    = data.get("timestamp") or data.get("started_at", now)
+            meta  = data.get("meta_json", "{}")
+            self._con.execute(
+                """INSERT INTO sessions(session_id, agent_name, started_at, meta_json)
+                   VALUES(?,?,?,?)
+                   ON CONFLICT(session_id) DO UPDATE SET
+                     agent_name=excluded.agent_name,
+                     started_at=excluded.started_at,
+                     meta_json=excluded.meta_json""",
+                (sid, aname, ts, meta)
+            )
+            self._con.commit()
+            return sid
+
+        else:
+            raise ValueError(f"Unknown node type: {node_type}")
 
     # ------------------------------------------------------------------
-    # Edges
+    # Generic Edge Upsert (with frequency & last_seen conflict handling)
     # ------------------------------------------------------------------
 
-    def add_edge(self, edge: Edge) -> int:
+    def upsert_edge(
+        self,
+        source_id: str,
+        target_id: str,
+        relation: str,
+        outcome: Optional[str] = None,
+        source_type: str = "unknown",
+        target_type: str = "unknown",
+        weight: float = 1.0,
+        meta_json: str = "{}",
+    ) -> int:
+        """
+        Upserts an edge between source_id and target_id with relation.
+        On conflict (source_id, target_id, relation), increments frequency
+        and updates last_seen timestamp instead of creating duplicate rows.
+        """
+        now = datetime.now(timezone.utc).isoformat()
         cur = self._con.execute(
-            """INSERT INTO edges(src_id, src_type, dst_id, dst_type, relation, weight, meta_json)
-               VALUES(?,?,?,?,?,?,?)""",
-            (edge.src_id, edge.src_type, edge.dst_id, edge.dst_type,
-             edge.relation, edge.weight, edge.meta_json)
+            """INSERT INTO edges(src_id, src_type, dst_id, dst_type, relation, frequency, last_seen, outcome, weight, meta_json)
+               VALUES(?,?,?,?,?,1,?,?,?,?)
+               ON CONFLICT(src_id, dst_id, relation) DO UPDATE SET
+                 frequency = edges.frequency + 1,
+                 last_seen = excluded.last_seen,
+                 outcome   = COALESCE(excluded.outcome, edges.outcome),
+                 weight    = excluded.weight""",
+            (source_id, source_type, target_id, target_type, relation, now, outcome, weight, meta_json)
         )
         self._con.commit()
         return cur.lastrowid  # type: ignore[return-value]
+
+    def add_edge(self, edge: Edge) -> int:
+        """Helper for dataclass Edge insertion/upsert."""
+        return self.upsert_edge(
+            source_id=edge.src_id,
+            target_id=edge.dst_id,
+            relation=edge.relation,
+            outcome=edge.outcome,
+            source_type=edge.src_type,
+            target_type=edge.dst_type,
+            weight=edge.weight,
+            meta_json=edge.meta_json,
+        )
+
+    # ------------------------------------------------------------------
+    # Query Functions Required by Prompt
+    # ------------------------------------------------------------------
+
+    def get_edges_for_file(self, file_path: str) -> list[sqlite3.Row]:
+        """Returns all edges connected to file_path (as source or target)."""
+        return self._con.execute(
+            "SELECT * FROM edges WHERE src_id=? OR dst_id=? ORDER BY last_seen DESC",
+            (file_path, file_path)
+        ).fetchall()
+
+    def get_fixes_for_error_signature(self, error_signature: str) -> list[sqlite3.Row]:
+        """Returns Fix records associated with an error_signature."""
+        return self._con.execute(
+            """SELECT DISTINCT f.* FROM fixes f
+               JOIN edges e_fix ON e_fix.dst_id = f.fix_id
+               LEFT JOIN errors err ON (err.error_id = e_fix.src_id OR err.signature = ? OR err.error_id = ?)
+               LEFT JOIN edges e_err ON (e_err.src_id = err.error_id AND e_err.dst_id = e_fix.src_id)
+               WHERE (
+                 (e_fix.relation IN ('FIXED_BY', 'ROOT_CAUSE_HAS_FIX') AND e_fix.src_id IN (
+                    SELECT error_id FROM errors WHERE signature=? OR error_id=?
+                    UNION
+                    SELECT rc_id FROM root_causes WHERE label LIKE '%' || ? || '%' OR description LIKE '%' || ? || '%'
+                 ))
+                 OR
+                 (e_fix.relation IN ('FIXED_BY', 'ROOT_CAUSE_HAS_FIX') AND e_fix.src_id = ?)
+               )""",
+            (error_signature, error_signature, error_signature, error_signature, error_signature, error_signature, error_signature)
+        ).fetchall()
+
+    def get_dependency_neighbors(self, node_id: str) -> list[str]:
+        """Returns list of neighbor node IDs connected via DEPENDS_ON edges."""
+        rows = self._con.execute(
+            """SELECT dst_id FROM edges WHERE src_id=? AND relation='DEPENDS_ON'
+               UNION
+               SELECT src_id FROM edges WHERE dst_id=? AND relation='DEPENDS_ON'""",
+            (node_id, node_id)
+        ).fetchall()
+        return [r[0] for r in rows]
+
+    # ------------------------------------------------------------------
+    # Legacy / Backwards Compatibility Dataclass Upserts
+    # ------------------------------------------------------------------
+
+    def upsert_commit(self, node: CommitNode) -> None:
+        self.upsert_node("Commit", node)
+
+    def upsert_file(self, node: FileNode) -> None:
+        self.upsert_node("File", node)
+
+    def upsert_error(self, node: ErrorNode) -> None:
+        self.upsert_node("Error", node)
+
+    def upsert_root_cause(self, node: RootCauseNode) -> None:
+        self.upsert_node("RootCause", node)
+
+    def upsert_fix(self, node: FixNode) -> None:
+        self.upsert_node("Fix", node)
+
+    def register_session(self, session_id: str, started_at: str, meta: dict = {}) -> None:
+        self.upsert_node("Session", {
+            "session_id": session_id,
+            "agent_name": meta.get("agent_name", "Aider"),
+            "started_at": started_at,
+            "meta_json": json.dumps(meta),
+        })
 
     def get_edges(self, src_id: str) -> list[sqlite3.Row]:
         return self._con.execute(
             "SELECT * FROM edges WHERE src_id=?", (src_id,)
         ).fetchall()
-
-    # ------------------------------------------------------------------
-    # Fetch helpers for scoring
-    # ------------------------------------------------------------------
 
     def get_all_root_causes(self) -> list[sqlite3.Row]:
         return self._con.execute("SELECT * FROM root_causes").fetchall()
@@ -180,7 +349,7 @@ class GraphStore:
         return self._con.execute(
             """SELECT f.* FROM fixes f
                JOIN edges e ON e.dst_id=f.fix_id
-               WHERE e.src_id=? AND e.relation='ROOT_CAUSE_HAS_FIX'""",
+               WHERE e.src_id=? AND e.relation IN ('ROOT_CAUSE_HAS_FIX', 'FIXED_BY')""",
             (rc_id,)
         ).fetchall()
 
@@ -199,19 +368,6 @@ class GraphStore:
             (rc_id, error_sig)
         ).fetchone()
         return row["count"] if row else 0
-
-    # ------------------------------------------------------------------
-    # Misc
-    # ------------------------------------------------------------------
-
-    def register_session(self, session_id: str, started_at: str, meta: dict = {}) -> None:
-        import json
-        self._con.execute(
-            """INSERT OR IGNORE INTO sessions(session_id, started_at, meta_json)
-               VALUES(?,?,?)""",
-            (session_id, started_at, json.dumps(meta))
-        )
-        self._con.commit()
 
     def close(self) -> None:
         self._con.close()

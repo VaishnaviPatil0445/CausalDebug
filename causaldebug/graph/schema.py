@@ -3,96 +3,163 @@ graph/schema.py
 ===============
 Defines the causal graph node and edge types as Python dataclasses.
 
-Node types:
-  Commit     — a git commit made by Aider
-  File       — a source file touched in a commit
-  Error      — a runtime / test / lint error observed after a commit
-  RootCause  — an inferred root-cause label (error class + location)
-  Fix        — a diff / edit that resolved an Error
+Nodes:
+  Commit     — commit_hash, message, timestamp, session_id, files
+  File       — path, session_id
+  Error      — error_id / signature, stack_trace, source, timestamp, session_id
+  RootCause  — rc_id / description / label, session_id
+  Fix        — fix_id / diff, timestamp, session_id
+  Session    — session_id, agent_name, timestamp
 
-Edge types:
-  COMMIT_TOUCHES_FILE  (Commit  → File)
-  FILE_CAUSES_ERROR    (File    → Error)
-  ERROR_HAS_ROOT_CAUSE (Error   → RootCause)
-  ROOT_CAUSE_HAS_FIX   (RootCause → Fix)
-  FIX_MODIFIES_FILE    (Fix    → File)
-
-All nodes carry an `embedding` BLOB (numpy float32 array, serialised).
+Edge relations:
+  CAUSED            (File/Commit → Error)
+  FIXED_BY          (Error/RootCause → Fix)
+  FIX_TOUCHED       (Fix → File)
+  DEPENDS_ON        (File → File or Node → Node)
+  CO_OCCURRED_WITH  (Error → Error)
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Optional, Any
 
 
 # ---------------------------------------------------------------------------
-# Node dataclasses
+# Node Dataclasses
 # ---------------------------------------------------------------------------
 
 @dataclass
 class CommitNode:
     commit_hash: str
     message:     str
-    session_id:  str
-    timestamp:   str
+    timestamp:   str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    session_id:  str = "default"
     files:       list[str] = field(default_factory=list)
-    embedding:   Optional[bytes] = None   # serialised float32
+    embedding:   Optional[bytes] = None
+
+    @property
+    def hash(self) -> str:
+        return self.commit_hash
 
 
 @dataclass
 class FileNode:
     path:       str
-    session_id: str
+    session_id: str = "default"
     embedding:  Optional[bytes] = None
 
 
 @dataclass
 class ErrorNode:
-    error_id:   str
-    error_text: str
-    source:     str
-    session_id: str
-    timestamp:  str
-    embedding:  Optional[bytes] = None
+    error_id:    str
+    signature:   str = ""
+    stack_trace: str = ""
+    error_text:  str = ""
+    source:      str = "unknown"
+    session_id:  str = "default"
+    timestamp:   str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    embedding:   Optional[bytes] = None
+
+    def __post_init__(self):
+        if not self.signature:
+            self.signature = self.error_id
+        if not self.stack_trace:
+            self.stack_trace = self.error_text
+        if not self.error_text:
+            self.error_text = self.stack_trace
 
 
 @dataclass
 class RootCauseNode:
-    rc_id:      str
-    label:      str            # e.g. "NameError in utils.py:42"
-    session_id: str
-    embedding:  Optional[bytes] = None
+    rc_id:       str
+    description: str = ""
+    label:       str = ""
+    session_id:  str = "default"
+    embedding:   Optional[bytes] = None
+
+    def __post_init__(self):
+        if not self.description:
+            self.description = self.label
+        if not self.label:
+            self.label = self.description
 
 
 @dataclass
 class FixNode:
     fix_id:     str
-    diff_text:  str
-    session_id: str
-    timestamp:  str
+    diff:       str = ""
+    diff_text:  str = ""
+    session_id: str = "default"
+    timestamp:  str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     embedding:  Optional[bytes] = None
+
+    def __post_init__(self):
+        if not self.diff:
+            self.diff = self.diff_text
+        if not self.diff_text:
+            self.diff_text = self.diff
+
+
+@dataclass
+class SessionNode:
+    session_id: str
+    agent_name: str = "Aider"
+    timestamp:  str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    meta_json:  str = "{}"
+
+    @property
+    def id(self) -> str:
+        return self.session_id
+
+
+# Alias classes for clean imports matching prompt naming
+Commit = CommitNode
+File = FileNode
+Error = ErrorNode
+RootCause = RootCauseNode
+Fix = FixNode
+Session = SessionNode
 
 
 # ---------------------------------------------------------------------------
-# Edge dataclasses
+# Edge Dataclass
 # ---------------------------------------------------------------------------
 
 @dataclass
 class Edge:
     src_id:    str
-    src_type:  str    # node table name
     dst_id:    str
-    dst_type:  str
-    relation:  str    # one of the EDGE_* constants
-    weight:    float  = 1.0
-    meta_json: str    = "{}"   # arbitrary JSON payload
+    relation:  str
+    frequency: int = 1
+    last_seen: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    outcome:   Optional[str] = None
+    src_type:  str = "unknown"
+    dst_type:  str = "unknown"
+    weight:    float = 1.0
+    meta_json: str = "{}"
+
+    @property
+    def source_id(self) -> str:
+        return self.src_id
+
+    @property
+    def target_id(self) -> str:
+        return self.dst_id
 
 
 # Edge relation constants
-EDGE_COMMIT_TOUCHES_FILE   = "COMMIT_TOUCHES_FILE"
-EDGE_FILE_CAUSES_ERROR     = "FILE_CAUSES_ERROR"
-EDGE_ERROR_HAS_ROOT_CAUSE  = "ERROR_HAS_ROOT_CAUSE"
-EDGE_ROOT_CAUSE_HAS_FIX    = "ROOT_CAUSE_HAS_FIX"
-EDGE_FIX_MODIFIES_FILE     = "FIX_MODIFIES_FILE"
+EDGE_CAUSED           = "CAUSED"
+EDGE_FIXED_BY         = "FIXED_BY"
+EDGE_FIX_TOUCHED      = "FIX_TOUCHED"
+EDGE_DEPENDS_ON       = "DEPENDS_ON"
+EDGE_CO_OCCURRED_WITH = "CO_OCCURRED_WITH"
+
+# Legacy edge relation constants
+EDGE_COMMIT_TOUCHES_FILE  = "COMMIT_TOUCHES_FILE"
+EDGE_FILE_CAUSES_ERROR    = "FILE_CAUSES_ERROR"
+EDGE_ERROR_HAS_ROOT_CAUSE = "ERROR_HAS_ROOT_CAUSE"
+EDGE_ROOT_CAUSE_HAS_FIX   = "ROOT_CAUSE_HAS_FIX"
+EDGE_FIX_MODIFIES_FILE    = "FIX_MODIFIES_FILE"
