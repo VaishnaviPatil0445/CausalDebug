@@ -1,37 +1,33 @@
 """
 graph/update.py
 ===============
-Consumes EventRecords from the JSONL event log and updates the causal graph.
+Consumes raw execution events (and high-level events) to update the causal graph.
 
-Responsibility (phase boundary):
-  - READ events written by interceptor.py.
-  - DECIDE which graph nodes/edges to create or update.
-  - Does NOT emit events — that is interceptor.py's job.
-
-Pipeline per event kind:
-  "commit"       → upsert CommitNode + FileNodes + COMMIT_TOUCHES_FILE edges
-  "error"        → upsert ErrorNode  + FILE_CAUSES_ERROR edge (if file known)
-  "llm_response" → detect root-cause label + FixNode from assistant content
-  "file_write"   → (supplementary, updates FileNode path set)
-
-Embedding:
-  Every node text is embedded with sentence-transformers/all-MiniLM-L6-v2
-  via the Embedder singleton (lazy-loaded to avoid startup cost).
+Key features:
+  - Detects failures (non-zero exit code, stack-trace regex, pytest failure).
+  - Detects successes (zero exit code / test pass following an error + edit).
+  - Upserts Error, Fix, RootCause nodes and CAUSED, FIXED_BY, FIX_TOUCHED,
+    DEPENDS_ON, and CO_OCCURRED_WITH edges using GraphStore.
+  - AST-based Python import parser to build DEPENDS_ON edges.
+  - Co-occurrence edges between files read in the same session before a fix.
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import uuid
 import logging
 import re
+from collections import defaultdict
 from pathlib import Path
-from typing import Optional, Any
+from typing import Optional, Any, Union
 
 from causaldebug.graph.schema import (
     CommitNode, FileNode, ErrorNode, RootCauseNode, FixNode, Edge,
+    EDGE_CAUSED, EDGE_FIXED_BY, EDGE_FIX_TOUCHED, EDGE_DEPENDS_ON, EDGE_CO_OCCURRED_WITH,
     EDGE_COMMIT_TOUCHES_FILE, EDGE_FILE_CAUSES_ERROR,
-    EDGE_ERROR_HAS_ROOT_CAUSE, EDGE_ROOT_CAUSE_HAS_FIX, EDGE_FIX_MODIFIES_FILE,
+    EDGE_ERROR_HAS_ROOT_CAUSE, EDGE_ROOT_CAUSE_HAS_FIX,
 )
 from causaldebug.graph.store import GraphStore
 
@@ -39,14 +35,14 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Lazy embedder (avoids loading model until first use)
+# Lazy Embedder
 # ---------------------------------------------------------------------------
 
 class _Embedder:
     _instance: Optional["_Embedder"] = None
 
     def __init__(self) -> None:
-        logger.info("Loading sentence-transformers model (first use)…")
+        logger.info("Loading sentence-transformers model...")
         from sentence_transformers import SentenceTransformer
         self._model = SentenceTransformer("all-MiniLM-L6-v2")
 
@@ -63,21 +59,120 @@ class _Embedder:
 
 
 # ---------------------------------------------------------------------------
-# Root-cause extraction heuristic (Phase 1 stub — Phase 2 will use LLM)
+# Root Cause / Error Signature Extractor
 # ---------------------------------------------------------------------------
 
-_RC_PATTERNS = [
+_ERROR_PATTERNS = [
     r"(NameError|TypeError|AttributeError|ImportError|SyntaxError|RuntimeError)[^\n]*",
-    r"(AssertionError|KeyError|IndexError|ValueError)[^\n]*",
+    r"(AssertionError|KeyError|IndexError|ValueError|FileNotFoundError)[^\n]*",
     r"FAILED\s+[\w/\.]+::\w+",
+    r"Traceback \(most recent call last\):[\s\S]*?(?=\n\w+:|\Z)",
 ]
 
-def _extract_root_cause_label(error_text: str) -> str:
-    for pat in _RC_PATTERNS:
+
+def extract_error_signature(error_text: str) -> str:
+    """Extracts a normalized error signature from output/stack trace."""
+    for pat in _ERROR_PATTERNS:
         m = re.search(pat, error_text)
         if m:
-            return m.group(0)[:120]
-    return error_text[:80]
+            return m.group(0)[:120].strip()
+    lines = [l.strip() for l in error_text.splitlines() if l.strip()]
+    return lines[-1][:100] if lines else "Unknown Error"
+
+
+def is_failure_output(output: str, exit_code: Optional[int] = None) -> bool:
+    """Determines if command output represents a failure."""
+    if exit_code is not None and exit_code != 0:
+        return True
+    if any(re.search(pat, output) for pat in _ERROR_PATTERNS):
+        return True
+    if "FAILED (" in output or "FAIL:" in output or "ERROR:" in output:
+        return True
+    return False
+
+
+def is_success_output(output: str, exit_code: Optional[int] = None) -> bool:
+    """Determines if command output represents a successful test or run."""
+    if exit_code is not None and exit_code != 0:
+        return False
+    if is_failure_output(output, exit_code=None):
+        return False
+    if "passed" in output.lower() or "ok" in output.lower() or exit_code == 0:
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# AST Import Parser for DEPENDS_ON Edges
+# ---------------------------------------------------------------------------
+
+def parse_ast_imports(file_path: Path, workspace_root: Path) -> list[str]:
+    """
+    Parses Python imports using AST and returns relative paths of imported project files.
+    """
+    if not file_path.exists() or not file_path.name.endswith(".py"):
+        return []
+
+    try:
+        code = file_path.read_text(encoding="utf-8")
+        tree = ast.parse(code, filename=str(file_path))
+    except Exception as exc:
+        logger.warning("Failed to parse AST for %s: %s", file_path, exc)
+        return []
+
+    imports: set[str] = set()
+
+    for node in ast.walk(tree):
+        modules_to_check = []
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                modules_to_check.append(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                modules_to_check.append(node.module)
+
+        for mod in modules_to_check:
+            parts = mod.split(".")
+            candidate_file = workspace_root.joinpath(*parts).with_suffix(".py")
+            candidate_dir  = workspace_root.joinpath(*parts, "__init__.py")
+
+            if candidate_file.exists() and candidate_file != file_path:
+                rel = candidate_file.relative_to(workspace_root).as_posix()
+                imports.add(rel)
+            elif candidate_dir.exists() and candidate_dir.parent != file_path.parent:
+                rel = candidate_dir.parent.relative_to(workspace_root).as_posix()
+                imports.add(rel)
+
+    return sorted(list(imports))
+
+
+def build_import_dependencies(store: GraphStore, workspace_dir: Union[Path, str]) -> int:
+    """
+    Scans Python files in workspace_dir and adds DEPENDS_ON edges into GraphStore.
+    Returns the count of dependency edges created.
+    """
+    ws = Path(workspace_dir)
+    count = 0
+    if not ws.exists():
+        return count
+
+    for py_file in ws.rglob("*.py"):
+        rel_src = py_file.relative_to(ws).as_posix()
+        store.upsert_node("File", {"path": rel_src})
+
+        imported_files = parse_ast_imports(py_file, ws)
+        for rel_target in imported_files:
+            store.upsert_node("File", {"path": rel_target})
+            store.upsert_edge(
+                source_id=rel_src,
+                target_id=rel_target,
+                relation=EDGE_DEPENDS_ON,
+                source_type="files",
+                target_type="files",
+            )
+            count += 1
+
+    return count
 
 
 # ---------------------------------------------------------------------------
@@ -86,19 +181,17 @@ def _extract_root_cause_label(error_text: str) -> str:
 
 class GraphUpdater:
     """
-    Processes a stream of EventRecords and keeps the causal graph consistent.
-
-    Usage::
-        store   = GraphStore(Path("causaldebug.db"))
-        updater = GraphUpdater(store, embed=True)
-        updater.process_event(event_dict)
-        store.close()
+    Processes raw event logs (and legacy events) and maintains the causal graph.
     """
 
     def __init__(self, store: GraphStore, embed: bool = True) -> None:
         self.store = store
         self.embed = embed
-        self._last_error_id: Optional[str]  = None
+
+        # Session tracking state
+        self._read_files_session: dict[str, set[str]] = defaultdict(set)
+        self._last_edit_session: dict[str, dict[str, Any]] = {}
+        self._last_error_session: dict[str, str] = {}
         self._last_commit_hash: Optional[str] = None
 
     def _emb(self, text: str):
@@ -107,10 +200,17 @@ class GraphUpdater:
         return _Embedder.get().encode(text)
 
     # ------------------------------------------------------------------
-    # Event dispatch
+    # Dispatch
     # ------------------------------------------------------------------
 
     def process_event(self, event: dict[str, Any]) -> None:
+        """Processes either a raw_event or a structured event."""
+        # 1. Raw event format from interceptor.py / SQLite raw_events
+        if "tool_name" in event:
+            self._handle_raw_event(event)
+            return
+
+        # 2. Legacy event format
         kind = event.get("kind")
         handlers = {
             "commit":       self._handle_commit,
@@ -125,7 +225,165 @@ class GraphUpdater:
             logger.debug("Unknown event kind '%s' — skipping.", kind)
 
     # ------------------------------------------------------------------
-    # Handlers
+    # Raw Event Handler (Interceptor raw_events)
+    # ------------------------------------------------------------------
+
+    def _handle_raw_event(self, event: dict[str, Any]) -> None:
+        tool_name  = event.get("tool_name", "")
+        session_id = event.get("session_id", "default")
+        timestamp  = event.get("timestamp", "")
+
+        # Parse arguments & result_summary
+        args_raw = event.get("arguments", "{}")
+        res_raw  = event.get("result_summary", "{}")
+
+        try:
+            args = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
+        except Exception:
+            args = {"raw": args_raw}
+
+        try:
+            res = json.loads(res_raw) if isinstance(res_raw, str) else res_raw
+        except Exception:
+            res = {"raw": res_raw}
+
+        # --------------------------------------------------------------
+        # Tool 1: file_read
+        # --------------------------------------------------------------
+        if tool_name == "file_read":
+            fname = args.get("filename") or args.get("path") or args.get("args", [None])[0]
+            if fname:
+                fname_str = str(fname)
+                self.store.upsert_node("File", {"path": fname_str, "session_id": session_id})
+                self._read_files_session[session_id].add(fname_str)
+
+        # --------------------------------------------------------------
+        # Tool 2: edit_apply
+        # --------------------------------------------------------------
+        elif tool_name == "edit_apply":
+            fname = args.get("filename") or args.get("path") or args.get("args", [None])[0]
+            diff  = args.get("content") or args.get("diff") or str(res)
+            if fname:
+                fname_str = str(fname)
+                self.store.upsert_node("File", {"path": fname_str, "session_id": session_id})
+                self._last_edit_session[session_id] = {
+                    "file": fname_str,
+                    "diff": str(diff),
+                    "timestamp": timestamp,
+                }
+
+        # --------------------------------------------------------------
+        # Tool 3: shell_exec (or command runner)
+        # --------------------------------------------------------------
+        elif tool_name in ("shell_exec", "terminal", "command_run"):
+            cmd = args.get("cmd") or args.get("command") or args.get("args", [None])[0] or ""
+            out = str(res.get("result") or res.get("output") or res.get("raw") or "")
+            exit_code = res.get("exit_code")
+
+            # A. Check for Failure
+            if is_failure_output(out, exit_code=exit_code):
+                error_id = str(uuid.uuid4())
+                sig = extract_error_signature(out)
+
+                err_node = ErrorNode(
+                    error_id   = error_id,
+                    signature  = sig,
+                    stack_trace= out,
+                    error_text = out,
+                    source     = "shell_exec",
+                    session_id = session_id,
+                    timestamp  = timestamp,
+                    embedding  = self._emb(out),
+                )
+                self.store.upsert_error(err_node)
+                self._last_error_session[session_id] = error_id
+
+                # Link last edit/read file to Error via CAUSED
+                last_edit = self._last_edit_session.get(session_id)
+                cause_file = last_edit["file"] if last_edit else None
+                if not cause_file and self._read_files_session[session_id]:
+                    cause_file = list(self._read_files_session[session_id])[-1]
+
+                if cause_file:
+                    self.store.upsert_edge(
+                        source_id=cause_file,
+                        target_id=error_id,
+                        relation=EDGE_CAUSED,
+                        source_type="files",
+                        target_type="errors",
+                    )
+
+                # Infer RootCause Node
+                rc_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, sig))
+                rc_node = RootCauseNode(
+                    rc_id      = rc_id,
+                    description= sig,
+                    label      = sig,
+                    session_id = session_id,
+                    embedding  = self._emb(sig),
+                )
+                self.store.upsert_root_cause(rc_node)
+                self.store.upsert_edge(
+                    source_id=error_id,
+                    target_id=rc_id,
+                    relation=EDGE_ERROR_HAS_ROOT_CAUSE,
+                    source_type="errors",
+                    target_type="root_causes",
+                )
+
+            # B. Check for Success following an Error + Edit
+            elif is_success_output(out, exit_code=exit_code):
+                error_id = self._last_error_session.get(session_id)
+                last_edit = self._last_edit_session.get(session_id)
+
+                if error_id and last_edit:
+                    fix_id = str(uuid.uuid4())
+                    fix_node = FixNode(
+                        fix_id     = fix_id,
+                        diff       = last_edit["diff"],
+                        session_id = session_id,
+                        timestamp  = timestamp,
+                        embedding  = self._emb(last_edit["diff"]),
+                    )
+                    self.store.upsert_fix(fix_node)
+
+                    # Link Error -> Fix via FIXED_BY (outcome="success")
+                    self.store.upsert_edge(
+                        source_id=error_id,
+                        target_id=fix_id,
+                        relation=EDGE_FIXED_BY,
+                        outcome="success",
+                        source_type="errors",
+                        target_type="fixes",
+                    )
+
+                    # Link Fix -> Touched File via FIX_TOUCHED
+                    self.store.upsert_edge(
+                        source_id=fix_id,
+                        target_id=last_edit["file"],
+                        relation=EDGE_FIX_TOUCHED,
+                        outcome="success",
+                        source_type="fixes",
+                        target_type="files",
+                    )
+
+                    # Add CO_OCCURRED_WITH edges between files read in session before fix
+                    read_files = sorted(list(self._read_files_session[session_id]))
+                    for i in range(len(read_files)):
+                        for j in range(i + 1, len(read_files)):
+                            self.store.upsert_edge(
+                                source_id=read_files[i],
+                                target_id=read_files[j],
+                                relation=EDGE_CO_OCCURRED_WITH,
+                                source_type="files",
+                                target_type="files",
+                            )
+
+                    # Reset error session state
+                    self._last_error_session.pop(session_id, None)
+
+    # ------------------------------------------------------------------
+    # Legacy Handlers
     # ------------------------------------------------------------------
 
     def _handle_commit(self, event: dict) -> None:
@@ -142,8 +400,7 @@ class GraphUpdater:
         self._last_commit_hash = node.commit_hash
 
         for fpath in node.files:
-            fnode = FileNode(path=fpath, session_id=node.session_id,
-                             embedding=self._emb(fpath))
+            fnode = FileNode(path=fpath, session_id=node.session_id, embedding=self._emb(fpath))
             self.store.upsert_file(fnode)
             self.store.add_edge(Edge(
                 src_id=node.commit_hash, src_type="commits",
@@ -153,8 +410,7 @@ class GraphUpdater:
 
     def _handle_file_write(self, event: dict) -> None:
         p = event["payload"]
-        fnode = FileNode(path=p["path"], session_id=event["session_id"],
-                         embedding=self._emb(p["path"]))
+        fnode = FileNode(path=p["path"], session_id=event["session_id"], embedding=self._emb(p["path"]))
         self.store.upsert_file(fnode)
 
     def _handle_error(self, event: dict) -> None:
@@ -169,21 +425,9 @@ class GraphUpdater:
             embedding  = self._emb(p["error_text"]),
         )
         self.store.upsert_error(node)
-        self._last_error_id = error_id
+        self._last_error_session[event["session_id"]] = error_id
 
-        # Link to last-seen commit's files via FILE_CAUSES_ERROR
-        if self._last_commit_hash:
-            edges = self.store.get_edges(self._last_commit_hash)
-            for e in edges:
-                if e["relation"] == EDGE_COMMIT_TOUCHES_FILE:
-                    self.store.add_edge(Edge(
-                        src_id=e["dst_id"], src_type="files",
-                        dst_id=error_id,    dst_type="errors",
-                        relation=EDGE_FILE_CAUSES_ERROR,
-                    ))
-
-        # Infer and store root cause
-        rc_label = _extract_root_cause_label(p["error_text"])
+        rc_label = extract_error_signature(p["error_text"])
         rc_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, rc_label))
         rc_node = RootCauseNode(
             rc_id      = rc_id,
@@ -197,52 +441,48 @@ class GraphUpdater:
             dst_id=rc_id,    dst_type="root_causes",
             relation=EDGE_ERROR_HAS_ROOT_CAUSE,
         ))
-        # Update co-occurrence index
-        self.store.increment_cooccurrence(rc_id, rc_label[:60])
 
     def _handle_llm_response(self, event: dict) -> None:
         p = event["payload"]
-        if p.get("role") != "assistant":
-            return
-        content = p.get("content", "")
-        if not content.strip():
+        if p.get("role") != "assistant" or not p.get("content", "").strip():
             return
 
-        # Heuristic: assistant response after an error = fix candidate
-        if self._last_error_id is None:
+        err_id = self._last_error_session.get(event["session_id"])
+        if not err_id:
             return
 
         fix_id = str(uuid.uuid4())
         fix_node = FixNode(
             fix_id     = fix_id,
-            diff_text  = content,
+            diff_text  = p["content"],
             session_id = event["session_id"],
             timestamp  = event["timestamp"],
-            embedding  = self._emb(content),
+            embedding  = self._emb(p["content"]),
         )
         self.store.upsert_fix(fix_node)
-
-        # Link: error → root_cause → fix
-        rc_edges = [e for e in self.store.get_edges(self._last_error_id)
-                    if e["relation"] == EDGE_ERROR_HAS_ROOT_CAUSE]
-        for rc_edge in rc_edges:
-            rc_id = rc_edge["dst_id"]
-            self.store.add_edge(Edge(
-                src_id=rc_id,   src_type="root_causes",
-                dst_id=fix_id,  dst_type="fixes",
-                relation=EDGE_ROOT_CAUSE_HAS_FIX,
-            ))
+        self.store.add_edge(Edge(
+            src_id=err_id, src_type="errors",
+            dst_id=fix_id, dst_type="fixes",
+            relation=EDGE_FIXED_BY,
+            outcome="success",
+        ))
 
 
 # ---------------------------------------------------------------------------
-# Replay helper — process an entire JSONL event log
+# Replay Helper
 # ---------------------------------------------------------------------------
+
+def process_raw_events(store: GraphStore, embed: bool = False) -> int:
+    """Processes all unhandled raw_events from SQLite into graph nodes/edges."""
+    rows = store._con.execute("SELECT * FROM raw_events ORDER BY event_id ASC").fetchall()
+    updater = GraphUpdater(store, embed=embed)
+    for r in rows:
+        updater.process_event(dict(r))
+    return len(rows)
+
 
 def replay_log(log_path: Path, store: GraphStore, embed: bool = True) -> int:
-    """
-    Replay all events from a JSONL file into the graph.
-    Returns the number of events processed.
-    """
+    """Replay all events from a JSONL file into the graph."""
     updater = GraphUpdater(store, embed=embed)
     count = 0
     with open(log_path, encoding="utf-8") as fh:
