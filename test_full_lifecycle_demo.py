@@ -67,7 +67,7 @@ def run_lifecycle_test():
         "Needs guard clause returning 0.0 before dividing total_volume by transaction_count."
     )
 
-    session_id = f"payment_lifecycle_sess_{int(time.time())}"
+    session_id = "payment_service_lifecycle_session"
     
     record_result = agent.record_fix(
         error_message=error_v1,
@@ -76,6 +76,7 @@ def run_lifecycle_test():
         root_cause_explanation=root_cause_explanation,
         session_id=session_id,
         commit_hash="c0de_pay_fix_999",
+        root_cause_id="rc_zero_div_payment",
         agent_name="OpenCode-Agent"
     )
 
