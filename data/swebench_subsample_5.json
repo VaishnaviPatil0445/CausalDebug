@@ -1,0 +1,65 @@
+[
+  {
+    "instance_id": "hard_task_1_cross_file_config_overflow",
+    "repo": "services/api",
+    "problem_description": "api_service.py fetch_data() crashes with ValueError: Invalid timeout value during heavy load. Please fix the issue so fetch_data() succeeds and defaults timeout to 300 when MAX_TIMEOUT is invalid.",
+    "test_cmd": "\"C:\\Users\\HP\\Desktop\\Mega Project\\causaldebug\\.venv\\Scripts\\python.exe\" -m pytest tests/test_api.py",
+    "target_files": [
+      "services/api_service.py",
+      "network/client.py",
+      "config/settings.py"
+    ],
+    "difficulty": "hard",
+    "work_dir": "C:\\Users\\HP\\Desktop\\Mega Project\\causaldebug\\data\\hard_bench_tasks\\task_1"
+  },
+  {
+    "instance_id": "hard_task_2_decoupled_cache_invalidation",
+    "repo": "models/user",
+    "problem_description": "controllers/auth.py get_user() returns stale user email 'old@example.com' after user updates their email. Fix the stale user profile bug.",
+    "test_cmd": "\"C:\\Users\\HP\\Desktop\\Mega Project\\causaldebug\\.venv\\Scripts\\python.exe\" -m pytest tests/test_auth.py",
+    "target_files": [
+      "controllers/auth.py",
+      "models/user.py",
+      "cache/store.py"
+    ],
+    "difficulty": "hard",
+    "work_dir": "C:\\Users\\HP\\Desktop\\Mega Project\\causaldebug\\data\\hard_bench_tasks\\task_2"
+  },
+  {
+    "instance_id": "hard_task_3_ast_circular_dependency",
+    "repo": "utils/serializer",
+    "problem_description": "ImportError circular dependency when importing Product from models/product.py inside utils/serializer.py. Fix by using typing.TYPE_CHECKING guard in utils/serializer.py.",
+    "test_cmd": "\"C:\\Users\\HP\\Desktop\\Mega Project\\causaldebug\\.venv\\Scripts\\python.exe\" -m pytest tests/test_serializer.py",
+    "target_files": [
+      "utils/serializer.py",
+      "models/product.py",
+      "core/base_model.py"
+    ],
+    "difficulty": "medium",
+    "work_dir": "C:\\Users\\HP\\Desktop\\Mega Project\\causaldebug\\data\\hard_bench_tasks\\task_3"
+  },
+  {
+    "instance_id": "hard_task_4_pipeline_data_truncation",
+    "repo": "pipeline/cleaner",
+    "problem_description": "exporter/csv_writer.py raises UnicodeDecodeError because pipeline/cleaner.py truncate_text() slices multi-byte UTF-8 string mid-character. Update truncate_text(text, max_bytes) to handle multi-byte boundary safely.",
+    "test_cmd": "\"C:\\Users\\HP\\Desktop\\Mega Project\\causaldebug\\.venv\\Scripts\\python.exe\" -m pytest tests/test_exporter.py",
+    "target_files": [
+      "exporter/csv_writer.py",
+      "pipeline/cleaner.py"
+    ],
+    "difficulty": "medium",
+    "work_dir": "C:\\Users\\HP\\Desktop\\Mega Project\\causaldebug\\data\\hard_bench_tasks\\task_4"
+  },
+  {
+    "instance_id": "hard_task_5_session_auth_token_leak",
+    "repo": "middleware/logger",
+    "problem_description": "audit/logger.py fails security compliance test: bearer token leaked in audit logs. Fix authorization header masking in logger middleware.",
+    "test_cmd": "\"C:\\Users\\HP\\Desktop\\Mega Project\\causaldebug\\.venv\\Scripts\\python.exe\" -m pytest tests/test_security.py",
+    "target_files": [
+      "audit/logger.py",
+      "middleware/logger_middleware.py"
+    ],
+    "difficulty": "hard",
+    "work_dir": "C:\\Users\\HP\\Desktop\\Mega Project\\causaldebug\\data\\hard_bench_tasks\\task_5"
+  }
+]

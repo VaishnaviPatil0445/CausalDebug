@@ -111,13 +111,22 @@ def test_hand_labelled_ablation_comparison(tmp_path):
             ablation_mode="full"
         )
 
-        # Print outputs for comparison as requested in prompt
-        print("\n" + "=" * 60)
-        print("[ABLATION TEST RESULTS ON HAND-LABELLED GRAPH]:")
-        print("=" * 60)
-        print(f"Structural-Only Mode Top Pick: {struct_results[0].rc_id} (Score: {struct_results[0].final_score:.4f})")
-        print(f"Full Formula Mode Top Pick:     {full_results[0].rc_id} (Score: {full_results[0].final_score:.4f})")
-        print("=" * 60)
+        # Print detailed outputs for comparison as requested
+        print("\n" + "=" * 80)
+        print("📊 CANDIDATE SCORE COMPARISON: FULL FORMULA vs STRUCTURAL-ONLY")
+        print("=" * 80)
+        print(f"{'Candidate ID':<15} | {'Full Score':<10} | {'Struct Score':<12} | {'Breakdown (Struct, Hist, Rec, Cooc, Sim)'}")
+        print("-" * 80)
+
+        for r_full in full_results:
+            r_struct = next(r for r in struct_results if r.rc_id == r_full.rc_id)
+            breakdown_str = f"({r_full.score_struct:.2f}, {r_full.score_hist:.2f}, {r_full.score_recency:.2f}, {r_full.score_cooccur:.2f}, {r_full.score_sim:.2f})"
+            print(f"{r_full.rc_id:<15} | {r_full.final_score:<10.4f} | {r_struct.final_score:<12.4f} | {breakdown_str}")
+
+        print("=" * 80)
+        print(f"🏆 Structural-Only Mode Top Candidate : #{struct_results[0].rc_id} (Score: {struct_results[0].final_score:.4f})")
+        print(f"🏆 Full CausalDebug Formula Top Candidate : #{full_results[0].rc_id} (Score: {full_results[0].final_score:.4f})")
+        print("=" * 80)
 
         # ASSERTIONS
         # Structural-only ranks rc_hub first (due to high structural degree)

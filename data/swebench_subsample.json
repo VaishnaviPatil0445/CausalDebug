@@ -1,1 +1,137 @@
-[]
+[
+  {
+    "instance_id": "django__django-11099",
+    "repo": "django/django",
+    "problem_description": "ASCIIUsernameValidator accepts trailing newlines due to re.ASCII regex pattern",
+    "test_cmd": "pytest tests/test_validators.py",
+    "target_files": ["django/contrib/auth/validators.py"],
+    "golden_patch": "- regex = r'^[\\w.@+-]+$'\n+ regex = r'^[\\w.@+-]+\\Z'",
+    "difficulty": "easy"
+  },
+  {
+    "instance_id": "sympy__sympy-13437",
+    "repo": "sympy/sympy",
+    "problem_description": "sympy.limit fails on bell(n) expression when n approaches infinity",
+    "test_cmd": "pytest sympy/series/tests/test_limits.py",
+    "target_files": ["sympy/functions/combinatorial/numbers.py"],
+    "golden_patch": "- return self.args[0]\n+ return self.args[0] if self.args[0].is_integer else bell(self.args[0])",
+    "difficulty": "medium"
+  },
+  {
+    "instance_id": "requests__requests-3362",
+    "repo": "psf/requests",
+    "problem_description": "Response.json() raises unhelpful AttributeError when content is None",
+    "test_cmd": "pytest tests/test_requests.py",
+    "target_files": ["requests/models.py"],
+    "golden_patch": "- return json.loads(self.text)\n+ if not self.content:\n+     raise JSONDecodeError('Response body is empty', self.text, 0)\n+ return json.loads(self.text)",
+    "difficulty": "easy"
+  },
+  {
+    "instance_id": "pytest-dev__pytest-5221",
+    "repo": "pytest-dev/pytest",
+    "problem_description": "TerminalReporter displays fixture setup error with truncated stack trace",
+    "test_cmd": "pytest testing/test_terminal.py",
+    "target_files": ["src/_pytest/terminal.py"],
+    "golden_patch": "- self._tw.line(str(rep.longrepr))\n+ self._tw.line(rep.longreprtext)",
+    "difficulty": "medium"
+  },
+  {
+    "instance_id": "flask__flask-1024",
+    "repo": "pallets/flask",
+    "problem_description": "Blueprint static_url_path fails when blueprint name contains dot",
+    "test_cmd": "pytest tests/test_blueprints.py",
+    "target_files": ["src/flask/blueprints.py"],
+    "golden_patch": "- self.name = name\n+ self.name = name.replace('.', '_')",
+    "difficulty": "easy"
+  },
+  {
+    "instance_id": "matplotlib__matplotlib-21568",
+    "repo": "matplotlib/matplotlib",
+    "problem_description": "Colorbar log scale norm raises ValueError on zero values",
+    "test_cmd": "pytest lib/matplotlib/tests/test_colorbar.py",
+    "target_files": ["lib/matplotlib/colorbar.py"],
+    "golden_patch": "- vmin, vmax = self.norm.vmin, self.norm.vmax\n+ vmin, vmax = max(1e-10, self.norm.vmin), self.norm.vmax",
+    "difficulty": "medium"
+  },
+  {
+    "instance_id": "pandas-dev__pandas-38210",
+    "repo": "pandas-dev/pandas",
+    "problem_description": "DataFrame.groupby().agg() casts Int64 column to float64 on empty result",
+    "test_cmd": "pytest pandas/tests/groupby/test_groupby.py",
+    "target_files": ["pandas/core/groupby/generic.py"],
+    "golden_patch": "- return res.astype('float64')\n+ return res.astype(self.dtype)",
+    "difficulty": "hard"
+  },
+  {
+    "instance_id": "scikit-learn__scikit-learn-14092",
+    "repo": "scikit-learn/scikit-learn",
+    "problem_description": "KMeans fit fails with n_samples < n_clusters when n_init > 1",
+    "test_cmd": "pytest sklearn/cluster/tests/test_k_means.py",
+    "target_files": ["sklearn/cluster/_kmeans.py"],
+    "golden_patch": "- if n_samples < n_clusters:\n-     raise ValueError('n_samples < n_clusters')\n+ check_min_samples(n_samples, n_clusters)",
+    "difficulty": "medium"
+  },
+  {
+    "instance_id": "astropy__astropy-12907",
+    "repo": "astropy/astropy",
+    "problem_description": "Fits Header.fromstring fails on multiline header strings with empty comments",
+    "test_cmd": "pytest astropy/io/fits/tests/test_header.py",
+    "target_files": ["astropy/io/fits/header.py"],
+    "golden_patch": "- comment = card[8:].strip()\n+ comment = card[8:].strip() if len(card) > 8 else ''",
+    "difficulty": "easy"
+  },
+  {
+    "instance_id": "sphinx-doc__sphinx-8595",
+    "repo": "sphinx-doc/sphinx",
+    "problem_description": "Autodoc generates duplicate anchor IDs for overloaded class methods",
+    "test_cmd": "pytest tests/test_ext_autodoc.py",
+    "target_files": ["sphinx/ext/autodoc/__init__.py"],
+    "golden_patch": "- return self.objpath[-1]\n+ return f'{self.objpath[-1]}_{self.args_hash()}'",
+    "difficulty": "hard"
+  },
+  {
+    "instance_id": "psf__requests-2152",
+    "repo": "psf/requests",
+    "problem_description": "Chunked transfer encoding socket timeout leaves connection open",
+    "test_cmd": "pytest tests/test_requests.py",
+    "target_files": ["requests/adapters.py"],
+    "golden_patch": "- conn.close()\n+ conn.close(); self.poolmanager.clear()",
+    "difficulty": "medium"
+  },
+  {
+    "instance_id": "sympy__sympy-15345",
+    "repo": "sympy/sympy",
+    "problem_description": "trigsimp raises RecursionError on deeply nested Max/Min expressions",
+    "test_cmd": "pytest sympy/simplify/tests/test_trigsimp.py",
+    "target_files": ["sympy/simplify/trigsimp.py"],
+    "golden_patch": "- return trigsimp(expr)\n+ return futrig(expr)",
+    "difficulty": "hard"
+  },
+  {
+    "instance_id": "django__django-12497",
+    "repo": "django/django",
+    "problem_description": "ForeignKey field hint message references wrong model name in ManyToMany",
+    "test_cmd": "pytest tests/model_fields/test_foreignkey.py",
+    "target_files": ["django/db/models/fields/related.py"],
+    "golden_patch": "- hint='Use %s' % self.related_model._meta.model_name\n+ hint='Use %s' % self.remote_field.model._meta.model_name",
+    "difficulty": "medium"
+  },
+  {
+    "instance_id": "pytest-dev__pytest-7220",
+    "repo": "pytest-dev/pytest",
+    "problem_description": "Fixture teardown error swallowed when setup fixture raises SkipException",
+    "test_cmd": "pytest testing/test_fixtures.py",
+    "target_files": ["src/_pytest/fixtures.py"],
+    "golden_patch": "- pass\n+ self._teardown_yield_fixture(fixturedef)",
+    "difficulty": "easy"
+  },
+  {
+    "instance_id": "flask__flask-1892",
+    "repo": "pallets/flask",
+    "problem_description": "CLI custom command runner swallows teardown appcontext callbacks",
+    "test_cmd": "pytest tests/test_cli.py",
+    "target_files": ["src/flask/cli.py"],
+    "golden_patch": "- ctx.pop()\n+ ctx.pop(exc=sys.exc_info()[1])",
+    "difficulty": "easy"
+  }
+]

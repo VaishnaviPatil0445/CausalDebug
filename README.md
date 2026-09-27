@@ -16,9 +16,21 @@ Aider (patched) ──emit──► interceptor.py ──JSONL──► graph/up
 
 ### Causal Chain
 
+```text
+File ──CAUSED──► Error ──ERROR_HAS_ROOT_CAUSE──► RootCause ──FIXED_BY──► Fix ──RESULTED_IN──► Commit ──FIX_TOUCHED──► File
 ```
-Commit ─TOUCHES─► File ─CAUSES─► Error ─HAS─► RootCause ─HAS─► Fix
-```
+
+### Edge Relations (7 Core Types for IEEE Methodology)
+
+| Relation | Source → Target | Role |
+|---|---|---|
+| `CAUSED` | File → Error | Maps modified/read File nodes to the resulting Error exception. |
+| `ERROR_HAS_ROOT_CAUSE` | Error → RootCause | Decouples raw Error tracebacks from normalized RootCause clusters. |
+| `FIXED_BY` | Error / RootCause → Fix | Links an Error or RootCause to the successful Fix diff. |
+| `FIX_TOUCHED` | Fix / Commit → File | Connects a Fix diff or Commit node to modified File paths. |
+| `RESULTED_IN` | Fix → Commit | Links a successful Fix patch to its persistent Git commit hash. |
+| `DEPENDS_ON` | File → File | AST-parsed module import dependencies between File nodes. |
+| `CO_OCCURRED_WITH` | File → File / Error → Error | Co-occurrence relationships within session execution windows. |
 
 ### Module Boundaries
 

@@ -1,61 +1,49 @@
 """
 experiments/run_ablation.py
 ============================
-Ablation study: systematically disable individual scoring components
-and measure the change in recovery rate.
-
-Ablations run:
-  - no_struct    (W_STRUCT=0)
-  - no_hist      (W_HIST=0)
-  - no_recency   (W_RECENCY=0)
-  - no_cooccur   (W_COOCCUR=0)
-  - no_sim       (W_SIM=0)
-  - all_equal    (baseline equal weights)
+Ablation benchmark runner: runs Aider WITH structural_only mode (ablation_mode="structural_only").
+Isolates the structural signal (zeroes out hist, cooccur, and sim weights).
 
 Usage:
     python experiments/run_ablation.py --tasks data/swebench_subsample.json \
-                                       --out experiments/results/ablation.json
+                                        --out-csv experiments/results/results.csv
 """
 
-from __future__ import annotations
-import argparse
+import sys
 import json
 import logging
+import argparse
 from pathlib import Path
 
-logging.basicConfig(level="INFO")
+repo_root = Path(__file__).parent.parent
+if str(repo_root) not in sys.path:
+    sys.path.insert(0, str(repo_root))
+
+from experiments.engine import run_benchmark_task, save_result_row
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
-ABLATIONS = {
-    "no_struct":  dict(W_STRUCT=0.0, W_HIST=0.25, W_RECENCY=0.25, W_COOCCUR=0.25, W_SIM=0.25),
-    "no_hist":    dict(W_STRUCT=0.25, W_HIST=0.0, W_RECENCY=0.25, W_COOCCUR=0.25, W_SIM=0.25),
-    "no_recency": dict(W_STRUCT=0.25, W_HIST=0.25, W_RECENCY=0.0, W_COOCCUR=0.25, W_SIM=0.25),
-    "no_cooccur": dict(W_STRUCT=0.25, W_HIST=0.25, W_RECENCY=0.25, W_COOCCUR=0.0, W_SIM=0.25),
-    "no_sim":     dict(W_STRUCT=0.25, W_HIST=0.25, W_RECENCY=0.25, W_COOCCUR=0.25, W_SIM=0.0),
-    "all_equal":  dict(W_STRUCT=0.2,  W_HIST=0.2,  W_RECENCY=0.2,  W_COOCCUR=0.2,  W_SIM=0.2),
-}
 
+def main(tasks_path: Path, csv_path: Path, db_path: Path) -> None:
+    tasks = json.loads(tasks_path.read_text(encoding="utf-8"))
+    logger.info("Starting Structural-Only Ablation experiment on %d tasks...", len(tasks))
 
-def main(tasks_path: Path, out_path: Path) -> None:
-    tasks = json.loads(tasks_path.read_text())
-    logger.info("Loaded %d tasks", len(tasks))
-    results = {name: [] for name in ABLATIONS}
-    for ablation_name, weights in ABLATIONS.items():
-        for task in tasks:
-            # TODO (Phase 5): apply weights, run, collect results
-            results[ablation_name].append({
-                "task_id": task.get("instance_id", "?"),
-                "resolved": None,
-                "weights": weights,
-            })
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(results, indent=2))
-    logger.info("Ablation results written to %s", out_path)
+    for idx, task in enumerate(tasks, 1):
+        instance_id = task["instance_id"]
+        logger.info("[%d/%d] Running Structural-Only Ablation on %s...", idx, len(tasks), instance_id)
+        res = run_benchmark_task(task=task, condition="structural_only", db_path=db_path)
+        save_result_row(csv_path, res)
+        logger.info("  ↳ Completed %s: Resolved=%d, Tokens=%d, Time=%.2fs",
+                    instance_id, res["resolved"], res["total_tokens"], res["wall_clock_sec"])
+
+    logger.info("Structural-Only Ablation experiment completed. Results appended to %s", csv_path)
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(description="Run Structural-Only Ablation Benchmark")
     p.add_argument("--tasks", type=Path, default=Path("data/swebench_subsample.json"))
-    p.add_argument("--out",   type=Path, default=Path("experiments/results/ablation.json"))
+    p.add_argument("--out-csv", type=Path, default=Path("experiments/results/results.csv"))
+    p.add_argument("--db-path", type=Path, default=Path("data/causaldebug_bench.db"))
     args = p.parse_args()
-    main(args.tasks, args.out)
+    main(args.tasks, args.out_csv, args.db_path)
