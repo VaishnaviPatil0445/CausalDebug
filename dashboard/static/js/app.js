@@ -387,11 +387,17 @@ async function initEvents() {
     const data = await res.json();
     if (data.events && data.events.length > 0) {
       tailer.innerHTML = data.events.map(ev => {
-        const typeClass = ev.type === 'error' ? 'event-type-error' : (ev.type === 'fix' ? 'event-type-fix' : 'event-type-commit');
+        const rawType = (ev.event_type || ev.type || 'EVENT').toLowerCase();
+        let typeClass = 'event-type-commit';
+        if (rawType.includes('error') || rawType.includes('fail')) {
+          typeClass = 'event-type-error';
+        } else if (rawType.includes('fix') || rawType.includes('edit')) {
+          typeClass = 'event-type-fix';
+        }
         return `
           <div class="event-entry">
             <span class="event-timestamp">[${ev.timestamp || 'N/A'}]</span>
-            <span class="${typeClass}">[${(ev.type || 'EVENT').toUpperCase()}]</span> 
+            <span class="${typeClass}">[${rawType.toUpperCase()}]</span> 
             <span>Session: <code>${ev.session_id || 'default'}</code></span> - 
             <span>${escapeHtml(JSON.stringify(ev.payload || {}))}</span>
           </div>
