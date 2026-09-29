@@ -13,6 +13,7 @@ Zero dependency on Aider.
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 import datetime
@@ -35,6 +36,7 @@ def _log_event(event_type: str, session_id: str, payload: dict):
         event_path.parent.mkdir(parents=True, exist_ok=True)
         evt = {
             "type": event_type,
+            "event_type": event_type,
             "session_id": session_id,
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "payload": payload,
