@@ -876,6 +876,9 @@ def serve_index():
 def main():
     import uvicorn
     import argparse
+    import time
+    import webbrowser
+    import threading
 
     for _stream in (sys.stdout, sys.stderr):
         _reconfig = getattr(_stream, "reconfigure", None)
@@ -889,14 +892,32 @@ def main():
     parser.add_argument("--host", type=str, default="127.0.0.1", help="Server host IP")
     parser.add_argument("--port", type=int, default=8080, help="Server port (default: 8080)")
     parser.add_argument("--reload", action="store_true", help="Enable hot reload")
+    parser.add_argument("--no-browser", action="store_true", help="Do not automatically open web browser")
     args = parser.parse_args()
+
+    url = f"http://{args.host}:{args.port}"
 
     print("=" * 70)
     print(f"[SERVER] CausalDebug Standalone Web Dashboard Server")
-    print(f"   URL: http://{args.host}:{args.port}")
+    print(f"   URL: {url}")
     print("=" * 70)
-    uvicorn.run("dashboard.server:app", host=args.host, port=args.port, reload=args.reload)
+
+    if not args.no_browser:
+        def open_browser():
+            time.sleep(1.2)
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
+
+        threading.Thread(target=open_browser, daemon=True).start()
+
+    if args.reload:
+        uvicorn.run("dashboard.server:app", host=args.host, port=args.port, reload=True)
+    else:
+        uvicorn.run(app, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
     main()
+
