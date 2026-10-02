@@ -11,14 +11,29 @@ dependencies = [
     "sentence-transformers>=2.7.0",
     "mcp>=1.0.0",
     "tiktoken>=0.7.0",
-    "streamlit>=1.35.0",
-    "flask>=3.0.0",
+    "numpy>=1.24.0",
+    "pandas>=2.0.0",
+    "fastapi>=0.100.0",
+    "uvicorn>=0.20.0",
+    "pydantic>=2.0.0",
     "tqdm>=4.66.0",
+    "streamlit>=1.35.0",
+    "plotly>=5.0.0",
+    "pyvis>=0.3.2",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0.0", "pytest-cov>=5.0.0"]
-bench = ["aider-chat>=0.40.0", "swebench>=2.0.0"]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=5.0.0",
+    "httpx>=0.24.0",
+]
+bench = [
+    "aider-chat>=0.40.0",
+    "swebench>=2.0.0",
+    "litellm>=1.0.0",
+    "matplotlib>=3.7.0",
+]
 
 [project.scripts]
 causal-debug = "causaldebug.mcp_server:main"

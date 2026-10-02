@@ -14,7 +14,9 @@ import pytest
 from pathlib import Path
 
 from causaldebug.interceptor import intercept_tool, Interceptor, log_raw_event
-from aider.io import InputOutput
+
+aider_io = pytest.importorskip("aider.io", reason="aider is not installed (optional bench dependency)")
+InputOutput = aider_io.InputOutput
 
 
 def test_log_raw_event(tmp_path):
