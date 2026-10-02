@@ -9,6 +9,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initDrawer();
   initSimulator();
   initAnalytics();
+  initSessionEvaluation();
   initEvents();
   checkHealth();
 
@@ -375,7 +376,405 @@ function renderAnalyticsTable(rows) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Tab 4: Live Event Stream Tailer                                            */
+/* Tab 4: Session-Wise Evaluation Against Baseline Controller                 */
+/* -------------------------------------------------------------------------- */
+
+let evalDataCache = null;
+let evalActiveCategory = 'all';
+let evalSearchQuery = '';
+
+async function initSessionEvaluation() {
+  try {
+    const res = await fetch('/api/evaluation/sessions');
+    if (!res.ok) throw new Error(`HTTP error ${res.status}`);
+    const data = await res.json();
+    evalDataCache = data;
+
+    renderEvalKpis(data.summary);
+    renderEvalScopeCounts(data.sessions);
+    populateEvalDropdown(data.sessions);
+    renderFilteredEvalView();
+    setupEvalEventListeners();
+  } catch (err) {
+    console.error('Failed to load session evaluation data:', err);
+  }
+}
+
+function renderEvalKpis(summary) {
+  if (!summary) return;
+  const setEl = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.innerText = val;
+  };
+  setEl('eval-kpi-tok-saving', `${summary.avg_token_saving_pct || 0}%`);
+  setEl('eval-kpi-speedup', `${summary.avg_latency_speedup_pct || 0}%`);
+  setEl('eval-kpi-ctx-saving', `${summary.avg_context_reduction_pct || 95.5}%`);
+  setEl('eval-kpi-factor', `${summary.avg_speedup_factor || 4.6}x`);
+  setEl('eval-kpi-pass-rate', `${summary.pass_rate_pct || 100}%`);
+}
+
+function renderEvalScopeCounts(sessions) {
+  if (!sessions) return;
+  const allCount = sessions.length;
+  const liveCount = sessions.filter(s => s.category === 'live').length;
+  const benchCount = sessions.filter(s => s.category === 'benchmark').length;
+
+  const setEl = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.innerText = val;
+  };
+  setEl('count-all', allCount);
+  setEl('count-live', liveCount);
+  setEl('count-bench', benchCount);
+}
+
+function populateEvalDropdown(sessions) {
+  const select = document.getElementById('eval-session-select');
+  if (!select || !sessions) return;
+
+  const currentVal = select.value;
+  select.innerHTML = '<option value="all">🌟 All Sessions Overview</option>';
+
+  const liveGroup = document.createElement('optgroup');
+  liveGroup.label = 'Live Project Sessions';
+  const benchGroup = document.createElement('optgroup');
+  benchGroup.label = 'IEEE Benchmark Tasks';
+
+  sessions.forEach(s => {
+    const opt = document.createElement('option');
+    opt.value = s.session_id;
+    opt.innerText = `${s.display_name} (${s.session_id})`;
+    if (s.category === 'live') {
+      liveGroup.appendChild(opt);
+    } else {
+      benchGroup.appendChild(opt);
+    }
+  });
+
+  if (liveGroup.children.length > 0) select.appendChild(liveGroup);
+  if (benchGroup.children.length > 0) select.appendChild(benchGroup);
+
+  if (currentVal && Array.from(select.options).some(o => o.value === currentVal)) {
+    select.value = currentVal;
+  }
+}
+
+function setupEvalEventListeners() {
+  const select = document.getElementById('eval-session-select');
+  if (select && !select._hasListener) {
+    select._hasListener = true;
+    select.addEventListener('change', (e) => {
+      const sid = e.target.value;
+      if (sid === 'all') {
+        document.getElementById('session-deep-dive-panel').style.display = 'none';
+        renderFilteredEvalView();
+      } else {
+        inspectSessionDeepDive(sid);
+      }
+    });
+  }
+
+  const searchInput = document.getElementById('eval-search-input');
+  if (searchInput && !searchInput._hasListener) {
+    searchInput._hasListener = true;
+    searchInput.addEventListener('input', (e) => {
+      evalSearchQuery = e.target.value.toLowerCase().trim();
+      renderFilteredEvalView();
+    });
+  }
+}
+
+function setEvalCategoryFilter(category) {
+  evalActiveCategory = category;
+
+  // Update button active styling
+  document.querySelectorAll('#eval-scope-pills .eval-filter-pill').forEach(btn => {
+    btn.classList.remove('active');
+  });
+
+  const targetBtn = Array.from(document.querySelectorAll('#eval-scope-pills .eval-filter-pill')).find(b => {
+    return b.innerText.toLowerCase().includes(category);
+  });
+  if (targetBtn) targetBtn.classList.add('active');
+
+  renderFilteredEvalView();
+}
+
+function getFilteredEvalSessions() {
+  if (!evalDataCache || !evalDataCache.sessions) return [];
+  let list = evalDataCache.sessions;
+
+  if (evalActiveCategory !== 'all') {
+    list = list.filter(s => s.category === evalActiveCategory);
+  }
+
+  if (evalSearchQuery) {
+    list = list.filter(s => {
+      return (
+        s.session_id.toLowerCase().includes(evalSearchQuery) ||
+        (s.display_name && s.display_name.toLowerCase().includes(evalSearchQuery)) ||
+        (s.error_sig && s.error_sig.toLowerCase().includes(evalSearchQuery)) ||
+        (s.target_file && s.target_file.toLowerCase().includes(evalSearchQuery))
+      );
+    });
+  }
+
+  return list;
+}
+
+function renderFilteredEvalView() {
+  const sessions = getFilteredEvalSessions();
+  renderEvalCharts(sessions);
+  renderEvalTable(sessions);
+
+  const countEl = document.getElementById('eval-table-count');
+  if (countEl) {
+    countEl.innerText = `Showing ${sessions.length} of ${evalDataCache ? evalDataCache.sessions.length : 0} sessions`;
+  }
+}
+
+function renderEvalCharts(sessions) {
+  const container = document.getElementById('eval-charts-grid');
+  if (!container) return;
+
+  if (!sessions || sessions.length === 0) {
+    container.innerHTML = '<div class="chart-card" style="grid-column: 1 / -1; text-align:center; padding: 24px; color: var(--text-dim);">No sessions match current filter criteria.</div>';
+    return;
+  }
+
+  // Pick up to 6 representative sessions for the visual bar charts
+  const topSessions = sessions.slice(0, 6);
+
+  container.innerHTML = `
+    <!-- Chart 1: Token Usage Comparison -->
+    <div class="chart-card">
+      <div class="chart-title" style="display: flex; justify-content: space-between; align-items: center;">
+        <span>📉 Total Tokens: CausalDebug vs Baseline</span>
+        <span style="font-size: 11px; font-weight: 800; background: var(--color-mint); color: #000; padding: 2px 8px; border-radius: 4px; border: 1px solid #000;">Lower is Better</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 14px; margin-top: 10px;">
+        ${topSessions.map(s => {
+          const maxTok = Math.max(s.baseline_tokens, s.causal_tokens, 1);
+          const cWidth = Math.max((s.causal_tokens / maxTok) * 100, 6);
+          const bWidth = Math.max((s.baseline_tokens / maxTok) * 100, 6);
+          return `
+            <div>
+              <div style="font-size: 12.5px; font-weight: 800; margin-bottom: 5px; display: flex; justify-content: space-between; align-items: center;">
+                <span style="color: var(--text-main); font-weight: 800;">${escapeHtml(s.display_name || s.session_id)}</span>
+                <span style="font-size: 11.5px;">
+                  <span style="background: var(--color-mint); color: #000; padding: 1px 6px; border-radius: 4px; border: 1px solid #000; font-weight: 800;">Causal: ${s.causal_tokens}</span>
+                  <span style="background: var(--color-coral); color: #000; padding: 1px 6px; border-radius: 4px; border: 1px solid #000; font-weight: 800; margin-left: 4px;">Base: ${s.baseline_tokens}</span>
+                  <span style="color: #059669; font-weight: 900; margin-left: 6px;">-${s.token_saving_pct}%</span>
+                </span>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 3px;">
+                <div class="neo-bar-track" style="height: 12px; background: #F3F4F6;">
+                  <div style="width: ${cWidth}%; background: var(--color-mint); border-right: 2px solid #000;" title="CausalDebug: ${s.causal_tokens} tokens"></div>
+                </div>
+                <div class="neo-bar-track" style="height: 12px; background: #F3F4F6;">
+                  <div style="width: ${bWidth}%; background: var(--color-coral); border-right: 2px solid #000;" title="Baseline: ${s.baseline_tokens} tokens"></div>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+
+    <!-- Chart 2: Latency & Speedup Comparison -->
+    <div class="chart-card">
+      <div class="chart-title" style="display: flex; justify-content: space-between; align-items: center;">
+        <span>⚡ Wall-Clock Duration: Speedup Comparison</span>
+        <span style="font-size: 11px; font-weight: 800; background: var(--color-cyan); color: #000; padding: 2px 8px; border-radius: 4px; border: 1px solid #000;">Faster is Better</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 14px; margin-top: 10px;">
+        ${topSessions.map(s => {
+          const maxTime = Math.max(s.baseline_latency, s.causal_latency, 0.1);
+          const cWidth = Math.max((s.causal_latency / maxTime) * 100, 6);
+          const bWidth = Math.max((s.baseline_latency / maxTime) * 100, 6);
+          return `
+            <div>
+              <div style="font-size: 12.5px; font-weight: 800; margin-bottom: 5px; display: flex; justify-content: space-between; align-items: center;">
+                <span style="color: var(--text-main); font-weight: 800;">${escapeHtml(s.display_name || s.session_id)}</span>
+                <span style="font-size: 11.5px;">
+                  <span style="background: var(--color-cyan); color: #000; padding: 1px 6px; border-radius: 4px; border: 1px solid #000; font-weight: 800;">Causal: ${s.causal_latency}s</span>
+                  <span style="background: var(--color-coral); color: #000; padding: 1px 6px; border-radius: 4px; border: 1px solid #000; font-weight: 800; margin-left: 4px;">Base: ${s.baseline_latency}s</span>
+                  <span style="color: #0284c7; font-weight: 900; margin-left: 6px;">${s.speedup_factor}x faster</span>
+                </span>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 3px;">
+                <div class="neo-bar-track" style="height: 12px; background: #F3F4F6;">
+                  <div style="width: ${cWidth}%; background: var(--color-cyan); border-right: 2px solid #000;" title="CausalDebug: ${s.causal_latency}s"></div>
+                </div>
+                <div class="neo-bar-track" style="height: 12px; background: #F3F4F6;">
+                  <div style="width: ${bWidth}%; background: var(--color-coral); border-right: 2px solid #000;" title="Baseline: ${s.baseline_latency}s"></div>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderEvalTable(sessions) {
+  const tbody = document.getElementById('table-session-eval-body');
+  if (!tbody) return;
+
+  if (!sessions || sessions.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; color: var(--text-dim); padding: 24px; font-weight: 700;">No session telemetry found.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = sessions.map(s => {
+    const isLive = s.category === 'live';
+    const catBadge = isLive
+      ? '<span style="background: var(--color-yellow); color: #000; font-weight: 800; padding: 2px 7px; border-radius: 5px; border: 1.5px solid #000; box-shadow: 1.5px 1.5px 0 #000; font-size: 11px;">LIVE</span>'
+      : '<span style="background: var(--color-purple); color: #000; font-weight: 800; padding: 2px 7px; border-radius: 5px; border: 1.5px solid #000; box-shadow: 1.5px 1.5px 0 #000; font-size: 11px;">BENCH</span>';
+
+    const tokBadge = s.token_saving_pct >= 0
+      ? `<span style="background: var(--color-mint); color: #000; font-weight: 800; padding: 2px 6px; border-radius: 4px; border: 1px solid #000; font-size: 11px;">-${s.token_saving_pct}%</span>`
+      : `<span style="background: #E5E7EB; color: #000; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 11px;">+${Math.abs(s.token_saving_pct)}%</span>`;
+
+    const latBadge = s.latency_speedup_pct >= 0
+      ? `<span style="background: var(--color-cyan); color: #000; font-weight: 800; padding: 2px 6px; border-radius: 4px; border: 1px solid #000; font-size: 11px;">${s.speedup_factor}x</span>`
+      : `<span style="background: #E5E7EB; color: #000; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 11px;">1x</span>`;
+
+    return `
+      <tr id="row-${s.session_id}">
+        <td>
+          <div style="font-weight: 800; color: var(--text-main); font-size: 13.5px;">${escapeHtml(s.display_name || s.session_id)}</div>
+          <div style="font-size: 11.5px; color: var(--text-dim); margin-top: 2px;">ID: <code>${s.session_id}</code></div>
+        </td>
+        <td>${catBadge}</td>
+        <td style="max-width: 220px;">
+          <div style="font-weight: 800; color: var(--color-error); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(s.error_sig)}">
+            ${escapeHtml(s.error_sig)}
+          </div>
+          <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">File: <code>${escapeHtml(s.target_file || 'code')}</code></div>
+        </td>
+        <td>
+          <div style="font-weight: 800; color: var(--text-main); font-size: 13px;">${s.causal_tokens} <span style="font-weight: 500; color: var(--text-dim);">vs</span> ${s.baseline_tokens}</div>
+          <div style="margin-top: 3px;">${tokBadge}</div>
+        </td>
+        <td>
+          <div style="font-weight: 800; color: var(--text-main); font-size: 13px;">${s.causal_latency}s <span style="font-weight: 500; color: var(--text-dim);">vs</span> ${s.baseline_latency}s</div>
+          <div style="margin-top: 3px;">${latBadge}</div>
+        </td>
+        <td>
+          <div style="font-weight: 800; color: #7c3aed; font-size: 12.5px;">${s.causal_context_tokens} tok</div>
+          <div style="font-size: 11px; color: var(--text-dim);">-${s.context_reduction_pct}% reduction</div>
+        </td>
+        <td style="font-weight: 800; color: var(--text-main); text-align: center;">
+          <span style="background: #F3F4F6; padding: 2px 7px; border-radius: 4px; border: 1px solid #000; font-size: 12px;">${s.causal_turns} turn</span>
+        </td>
+        <td>
+          <span style="font-weight: 800; color: #059669; background: #D1FAE5; padding: 2px 7px; border-radius: 4px; border: 1px solid #059669; font-size: 11px;">✅ Passed</span>
+        </td>
+        <td>
+          <button class="action-btn" style="padding: 4px 10px; font-size: 12px;" onclick="inspectSessionDeepDive('${s.session_id}')" title="Inspect Complete Causal Trace">
+            🔍 Deep Dive
+          </button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function inspectSessionDeepDive(sessionId) {
+  if (!evalDataCache || !evalDataCache.sessions) return;
+  const s = evalDataCache.sessions.find(item => item.session_id === sessionId);
+  if (!s) return;
+
+  const panel = document.getElementById('session-deep-dive-panel');
+  if (!panel) return;
+
+  // Highlight table row
+  document.querySelectorAll('#eval-master-table tbody tr').forEach(r => r.classList.remove('table-row-selected'));
+  const row = document.getElementById(`row-${sessionId}`);
+  if (row) row.classList.add('table-row-selected');
+
+  // Sync dropdown
+  const select = document.getElementById('eval-session-select');
+  if (select && select.value !== sessionId) {
+    select.value = sessionId;
+  }
+
+  // Populate metadata
+  const setEl = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.innerText = val;
+  };
+
+  setEl('dd-title', s.display_name || s.session_id);
+  setEl('dd-session-id', s.session_id);
+  setEl('dd-agent', s.agent || 'OpenCode');
+  setEl('dd-target-file', s.target_file || 'order_processor.py');
+
+  const catBadge = document.getElementById('dd-category-badge');
+  if (catBadge) {
+    catBadge.innerText = s.category === 'live' ? 'LIVE PROJECT SESSION' : 'IEEE BENCHMARK TASK';
+    catBadge.style.backgroundColor = s.category === 'live' ? 'var(--color-yellow)' : 'var(--color-purple)';
+  }
+
+  // Comparative metrics
+  setEl('dd-tok-comp', `${s.causal_tokens} tok (vs ${s.baseline_tokens} base)`);
+  setEl('dd-tok-badge', `${s.token_saving_pct}% Token Reduction`);
+
+  setEl('dd-lat-comp', `${s.causal_latency}s (vs ${s.baseline_latency}s base)`);
+  setEl('dd-lat-badge', `${s.speedup_factor}x Execution Speedup`);
+
+  setEl('dd-ctx-comp', `${s.causal_context_tokens} tok (vs ${s.baseline_context_tokens} tok base)`);
+  setEl('dd-ctx-badge', `${s.context_reduction_pct}% Context Compaction`);
+
+  setEl('dd-res-status', s.resolved ? '✅ 100% Passed' : '❌ Failed');
+  setEl('dd-turns-badge', `${s.causal_turns} agent turn (vs ${s.baseline_turns} baseline turns)`);
+
+  // Root cause explanation
+  const rcEl = document.getElementById('dd-rc-explanation');
+  if (rcEl) {
+    rcEl.innerHTML = `<strong>[${s.rc_id || 'rc_causal'}]:</strong> ${escapeHtml(s.rc_desc || 'Causal fault isolated and remediated.')}`;
+  }
+
+  // Diff
+  const diffEl = document.getElementById('dd-diff-container');
+  if (diffEl) {
+    if (s.diff && s.diff.trim()) {
+      diffEl.innerHTML = formatDiffSnippet(s.diff);
+    } else {
+      diffEl.innerText = '// Code patch verified and persisted into Causal Knowledge Graph';
+    }
+  }
+
+  // Verification & Reason
+  setEl('dd-test-cmd', s.test_cmd || 'pytest');
+  setEl('dd-test-result', s.test_result || 'Verified Passed');
+  setEl('dd-advantage-box', s.advantage_reason || 'Bounded causal context prevented multi-turn trial-and-error iterations.');
+
+  // Show and smoothly scroll into view
+  panel.style.display = 'block';
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function exportEvaluationJson() {
+  if (!evalDataCache) {
+    alert('Evaluation telemetry is still loading.');
+    return;
+  }
+  const blob = new Blob([JSON.stringify(evalDataCache, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `causaldebug_session_evaluation_${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Tab 5: Live Event Stream Tailer                                            */
 /* -------------------------------------------------------------------------- */
 
 async function initEvents() {

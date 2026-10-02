@@ -103,3 +103,30 @@ def test_serve_index_html(client):
     assert res.status_code == 200
     assert "CausalDebug" in res.text
     assert "Knowledge Graph" in res.text
+
+
+def test_get_session_evaluations(client):
+    res = client.get("/api/evaluation/sessions")
+    assert res.status_code == 200
+    data = res.json()
+    assert "summary" in data
+    assert "sessions" in data
+    assert isinstance(data["sessions"], list)
+    assert data["summary"]["total_evaluated"] >= 1
+    assert "avg_token_saving_pct" in data["summary"]
+    assert "avg_latency_speedup_pct" in data["summary"]
+    assert "pass_rate_pct" in data["summary"]
+
+    # Test filtering by category
+    res_live = client.get("/api/evaluation/sessions?category=live")
+    assert res_live.status_code == 200
+    assert all(s["category"] == "live" for s in res_live.json()["sessions"])
+
+    # Test filtering by session_id
+    if len(data["sessions"]) > 0:
+        target_sid = data["sessions"][0]["session_id"]
+        res_single = client.get(f"/api/evaluation/sessions?session_id={target_sid}")
+        assert res_single.status_code == 200
+        assert len(res_single.json()["sessions"]) == 1
+        assert res_single.json()["sessions"][0]["session_id"] == target_sid
+

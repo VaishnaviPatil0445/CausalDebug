@@ -642,6 +642,11 @@ def main():
         help="Print database location and graph statistics, then exit"
     )
     parser.add_argument(
+        "--init",
+        action="store_true",
+        help="Initialize or verify the ~/.causaldebug root directory"
+    )
+    parser.add_argument(
         "--inspector",
         action="store_true",
         help="Launch interactive web browser MCP Inspector"
@@ -651,6 +656,17 @@ def main():
     # Ensure stdout is unbuffered and UTF-8 encoded
     os.environ["PYTHONUNBUFFERED"] = "1"
     os.environ["PYTHONIOENCODING"] = "utf-8"
+
+    if args.init:
+        if config.USER_DIR.exists() and config.DB_PATH.exists():
+            print(f"\n[CausalDebug] Root environment already exists at: {config.USER_DIR}")
+            print(f"  • Database:    {config.DB_PATH} (Preserved, no changes made)")
+            print(f"  • Credentials: {config.CONFIG_FILE} (Preserved, no changes made)")
+            print(f"  • Event Log:   {config.EVENT_LOG} (Active)\n")
+        else:
+            config._bootstrap_root_storage()
+            print(f"\n[CausalDebug] ✨ Initialized root environment at {config.USER_DIR}\n")
+        return
 
     if args.info:
         store = GraphStore()

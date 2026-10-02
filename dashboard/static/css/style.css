@@ -1140,4 +1140,44 @@ table.data-table tr:hover td {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* Session-Wise Evaluation Specific Styles                                    */
+/* -------------------------------------------------------------------------- */
+
+.eval-filter-pill.active {
+  background: var(--color-yellow) !important;
+  color: #000000 !important;
+  border-color: #000000 !important;
+  box-shadow: 2.5px 2.5px 0px #000000 !important;
+}
+
+[data-theme="dark"] .eval-filter-pill.active {
+  background: #FACC15 !important;
+  color: #000000 !important;
+}
+
+.table-row-selected {
+  background: #FFFBEB !important;
+  border-left: 4px solid var(--color-yellow);
+}
+
+[data-theme="dark"] .table-row-selected {
+  background: #1E293B !important;
+  border-left: 4px solid #FACC15;
+}
+
+@media print {
+  header.navbar, .graph-control-bar, .action-btn {
+    display: none !important;
+  }
+  .tab-content {
+    display: block !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}
+
+
 
