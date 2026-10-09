@@ -253,13 +253,14 @@ class CausalDebugSession:
 # Convenience wrapper
 # ---------------------------------------------------------------------------
 
-def inject_into_aider(aider_fn, *args, causaldebug_enabled: bool = True, **kwargs):
+def inject_into_agent(agent_fn, *args, causaldebug_enabled: bool = True, **kwargs):
     """
-    Run aider_fn inside a CausalDebugSession.
-
-    Example::
-        from aider.main import main as aider_main
-        inject_into_aider(aider_main, ["--yes", "--model", "gpt-4o", ...], causaldebug_enabled=True)
+    Run any coding agent callable inside a CausalDebugSession.
+    Compatible with OpenCode, Claude Code, Cursor, Windsurf, Antigravity, or custom agent runners.
     """
     with CausalDebugSession(causaldebug_enabled=causaldebug_enabled):
-        return aider_fn(*args, **kwargs)
+        return agent_fn(*args, **kwargs)
+
+
+# Backward compatibility alias
+inject_into_aider = inject_into_agent

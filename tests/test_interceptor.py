@@ -15,8 +15,14 @@ from pathlib import Path
 
 from causaldebug.interceptor import intercept_tool, Interceptor, log_raw_event
 
-aider_io = pytest.importorskip("aider.io", reason="aider is not installed (optional bench dependency)")
-InputOutput = aider_io.InputOutput
+
+class AgentIO:
+    """Mock agent file I/O harness for testing transparent tool interception."""
+    def read_text(self, path):
+        return Path(path).read_text(encoding="utf-8")
+
+    def write_text(self, path, content):
+        Path(path).write_text(content, encoding="utf-8")
 
 
 def test_log_raw_event(tmp_path):
@@ -74,15 +80,15 @@ def test_interceptor_hooks_installation(tmp_path):
     db_path = tmp_path / "interceptor_hooks.db"
     ic = Interceptor(session_id="test_hook_session", db_path=db_path)
 
+    io = AgentIO()
     try:
-        ic.install_hooks()
+        ic.install_hooks(io)
         assert ic.installed
 
         # Invoke read_text (should log raw_event for file_read)
         test_file = tmp_path / "sample.txt"
         test_file.write_text("hello world", encoding="utf-8")
 
-        io = InputOutput()
         content = io.read_text(str(test_file))
         assert content == "hello world"
 
@@ -96,7 +102,7 @@ def test_interceptor_hooks_installation(tmp_path):
         assert not ic.installed
 
 
-def test_aider_smoke_test_byte_identical(tmp_path):
+def test_interceptor_smoke_test_byte_identical(tmp_path):
     """
     Smoke test: runs file operations on a toy repo with a broken function
     both unwrapped and wrapped, asserting the output diff/content is byte-identical.
@@ -109,7 +115,7 @@ def test_aider_smoke_test_byte_identical(tmp_path):
 
     # --- Run 1: UNWRAPPED ---
     target_file.write_text(broken_code, encoding="utf-8")
-    io_unwrapped = InputOutput()
+    io_unwrapped = AgentIO()
 
     # Unwrapped write
     io_unwrapped.write_text(str(target_file), fixed_code)
@@ -119,10 +125,10 @@ def test_aider_smoke_test_byte_identical(tmp_path):
     target_file.write_text(broken_code, encoding="utf-8")
 
     # --- Run 2: WRAPPED with Interceptor ---
+    io_wrapped = AgentIO()
     ic = Interceptor(session_id="smoke_test_session", db_path=db_path)
-    ic.install_hooks()
+    ic.install_hooks(io_wrapped)
     try:
-        io_wrapped = InputOutput()
         io_wrapped.write_text(str(target_file), fixed_code)
         wrapped_result_bytes = target_file.read_bytes()
     finally:

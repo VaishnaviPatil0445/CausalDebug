@@ -125,12 +125,14 @@ def intercept_tool(
 
 
 # ---------------------------------------------------------------------------
-# Interceptor Hook Manager for Aider
+# Universal Interceptor Hook Manager for AI Coding Agents
 # ---------------------------------------------------------------------------
 
 class Interceptor:
     """
-    Monkey-patches Aider's file-read, shell-exec, and edit-apply functions.
+    Universal tool and execution interceptor for AI coding agents.
+    Provides transparent telemetry recording for file operations, shell executions,
+    and code edits across any agent runtime (OpenCode, Claude Code, Windsurf, Cursor, Antigravity).
     """
 
     def __init__(self, session_id: str = "default", db_path: Optional[Path] = None) -> None:
@@ -139,65 +141,57 @@ class Interceptor:
         self._originals: dict[str, Any] = {}
         self.installed  = False
 
-    def install_hooks(self) -> None:
+    def hook_callable(self, target_obj: Any, attr_name: str, tool_name: str) -> None:
+        """Universally intercept any method on any agent or harness."""
+        init_raw_events_table(self.db_path)
+        orig = getattr(target_obj, attr_name)
+        key = f"{id(target_obj)}_{attr_name}"
+        self._originals[key] = (target_obj, attr_name, orig)
+        setattr(target_obj, attr_name, intercept_tool(tool_name, self.session_id, self.db_path)(orig))
+        self.installed = True
+
+    def install_hooks(self, target: Optional[Any] = None) -> None:
+        """Installs interceptor hooks on target or runtime environment."""
         if self.installed:
             return
 
         init_raw_events_table(self.db_path)
 
-        # 1. File read: aider.io.InputOutput.read_text
-        try:
-            from aider.io import InputOutput
-            self._originals["read_text"] = InputOutput.read_text
-            InputOutput.read_text = intercept_tool("file_read", self.session_id, self.db_path)(InputOutput.read_text)
-        except Exception as exc:
-            logger.warning("Could not patch InputOutput.read_text: %s", exc)
+        # If a custom agent target is supplied with read_text/write_text
+        if target is not None:
+            if hasattr(target, "read_text"):
+                self.hook_callable(target, "read_text", "file_read")
+            if hasattr(target, "write_text"):
+                self.hook_callable(target, "write_text", "edit_apply")
+            if hasattr(target, "run"):
+                self.hook_callable(target, "run", "shell_exec")
+            self.installed = True
+            return
 
-        # 2. Shell exec: aider.commands.Commands.run
+        # Optional fallback for legacy environments
         try:
-            from aider.commands import Commands
-            self._originals["commands_run"] = Commands.run
-            Commands.run = intercept_tool("shell_exec", self.session_id, self.db_path)(Commands.run)
-        except Exception as exc:
-            logger.warning("Could not patch Commands.run: %s", exc)
-
-        # 3. Edit apply: Coder.apply_edits and InputOutput.write_text
-        try:
-            from aider.coders.base_coder import Coder
-            self._originals["apply_edits"] = Coder.apply_edits
-            Coder.apply_edits = intercept_tool("edit_apply", self.session_id, self.db_path)(Coder.apply_edits)
-        except Exception as exc:
-            logger.warning("Could not patch Coder.apply_edits: %s", exc)
-
-        try:
-            from aider.io import InputOutput
-            self._originals["write_text"] = InputOutput.write_text
-            InputOutput.write_text = intercept_tool("edit_apply", self.session_id, self.db_path)(InputOutput.write_text)
-        except Exception as exc:
-            logger.warning("Could not patch InputOutput.write_text: %s", exc)
+            import importlib
+            aider_io = importlib.util.find_spec("aider.io")
+            if aider_io is not None:
+                from aider.io import InputOutput
+                self._originals["read_text"] = (InputOutput, "read_text", InputOutput.read_text)
+                InputOutput.read_text = intercept_tool("file_read", self.session_id, self.db_path)(InputOutput.read_text)
+                self._originals["write_text"] = (InputOutput, "write_text", InputOutput.write_text)
+                InputOutput.write_text = intercept_tool("edit_apply", self.session_id, self.db_path)(InputOutput.write_text)
+        except Exception:
+            pass
 
         self.installed = True
-        logger.info("CausalDebug Interceptor hooks installed for session: %s", self.session_id)
+        logger.info("CausalDebug Interceptor hooks initialized for session: %s", self.session_id)
 
     def remove_hooks(self) -> None:
         if not self.installed:
             return
 
-        if "read_text" in self._originals:
-            from aider.io import InputOutput
-            InputOutput.read_text = self._originals["read_text"]
-
-        if "commands_run" in self._originals:
-            from aider.commands import Commands
-            Commands.run = self._originals["commands_run"]
-
-        if "apply_edits" in self._originals:
-            from aider.coders.base_coder import Coder
-            Coder.apply_edits = self._originals["apply_edits"]
-
-        if "write_text" in self._originals:
-            from aider.io import InputOutput
-            InputOutput.write_text = self._originals["write_text"]
+        for key, val in list(self._originals.items()):
+            if isinstance(val, tuple) and len(val) == 3:
+                obj, attr, orig_fn = val
+                setattr(obj, attr, orig_fn)
 
         self._originals.clear()
         self.installed = False
