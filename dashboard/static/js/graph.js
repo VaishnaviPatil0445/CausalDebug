@@ -1,6 +1,6 @@
 /**
  * CausalDebug Interactive Graph Renderer
- * Engine: Cytoscape.js with Force-Directed Cose/Breadthfirst Physics
+ * Engine: Cytoscape.js with Force-Directed Cose, Hierarchical Breadthfirst, and Concentric Layouts
  */
 
 let cy = null;
@@ -8,17 +8,17 @@ let rawGraphData = { nodes: [], edges: [] };
 let activeTypeFilters = new Set();
 
 const NODE_COLORS = {
-  Fix: '#34d399',        // Mint Green
-  fix: '#34d399',
-  RootCause: '#fb923c',  // Amber Orange
-  root_cause: '#fb923c',
-  Error: '#ff5b5b',      // Coral Red
-  error: '#ff5b5b',
-  File: '#38bdf8',       // Sky Blue
-  file: '#38bdf8',
-  Commit: '#c084fc',     // Lilac Purple
-  commit: '#c084fc',
-  Session: '#94a3b8',
+  Fix: '#10B981',        // Emerald Mint
+  fix: '#10B981',
+  RootCause: '#F97316',  // Radiant Amber/Orange
+  root_cause: '#F97316',
+  Error: '#EF4444',      // Crimson Coral
+  error: '#EF4444',
+  File: '#0284C7',       // Sky Cyan
+  file: '#0284C7',
+  Commit: '#8B5CF6',     // Violet Purple
+  commit: '#8B5CF6',
+  Session: '#64748B',    // Slate Gray
 };
 
 const NODE_SHAPES = {
@@ -36,14 +36,63 @@ const NODE_SHAPES = {
 };
 
 let currentSession = 'universal';
+let currentLayoutName = 'cose';
 
 async function initKnowledgeGraph() {
   const container = document.getElementById('cy');
   if (!container) return;
 
   await initSessionSelector();
+  initLayoutSelector();
+  initLegendInteractions();
   await loadGraphData('universal');
   initLiveEventStream();
+}
+
+function initLayoutSelector() {
+  const layoutSelect = document.getElementById('graph-layout-select');
+  if (!layoutSelect || layoutSelect._hasListener) return;
+  layoutSelect._hasListener = true;
+
+  layoutSelect.addEventListener('change', (e) => {
+    currentLayoutName = e.target.value;
+    runCytoscapeLayout(currentLayoutName);
+    if (typeof showToast === 'function') {
+      showToast(`Layout changed to: ${layoutSelect.options[layoutSelect.selectedIndex].text}`);
+    }
+  });
+}
+
+function initLegendInteractions() {
+  const legend = document.getElementById('graph-legend');
+  if (!legend || legend._hasListener) return;
+  legend._hasListener = true;
+
+  const items = legend.querySelectorAll('.legend-item');
+  items.forEach(item => {
+    item.style.cursor = 'pointer';
+    item.setAttribute('title', 'Click to toggle entity visibility in graph');
+    item.addEventListener('click', () => {
+      const text = item.innerText.trim();
+      const typeKey = Object.keys(NODE_COLORS).find(k => k.toLowerCase() === text.toLowerCase());
+      if (typeKey) {
+        if (activeTypeFilters.has(typeKey)) {
+          if (activeTypeFilters.size > 1) activeTypeFilters.delete(typeKey);
+        } else {
+          activeTypeFilters.add(typeKey);
+        }
+        updateFilterChipsVisual();
+        updateGraphFiltering();
+      }
+    });
+  });
+}
+
+function updateFilterChipsVisual() {
+  document.querySelectorAll('.filter-chip').forEach(chip => {
+    const t = chip.getAttribute('data-type');
+    chip.classList.toggle('active', activeTypeFilters.has(t));
+  });
 }
 
 async function initSessionSelector() {
@@ -95,7 +144,11 @@ function initLiveEventStream() {
           console.log('[LIVE] Live graph update received via SSE:', msg);
           await refreshSessionSelectorOptions();
           await refreshLiveGraph(currentSession);
-          showLiveToast('⚡ Live Update: Causal Graph modified by Agent');
+          if (typeof showToast === 'function') {
+            showToast('⚡ Live Update: Causal Graph modified by Agent');
+          } else {
+            showLiveToast('⚡ Live Update: Causal Graph modified by Agent');
+          }
         }
       } catch (err) {
         console.error('Error parsing SSE event:', err);
@@ -142,20 +195,7 @@ async function refreshLiveGraph(sessionId = 'universal') {
 
     if (newNodes.length > 0) {
       cy.add(newElements.filter(el => !cy.getElementById(el.data.id).length));
-      
-      const layout = cy.layout({
-        name: 'cose',
-        idealEdgeLength: 140,
-        nodeOverlap: 30,
-        refresh: 20,
-        fit: true,
-        padding: 40,
-        randomize: false,
-        componentSpacing: 120,
-        nodeRepulsion: 500000,
-        edgeElasticity: 100
-      });
-      layout.run();
+      runCytoscapeLayout(currentLayoutName);
 
       newNodes.forEach(nn => {
         const cyNode = cy.getElementById(nn.data.id);
@@ -170,6 +210,10 @@ async function refreshLiveGraph(sessionId = 'universal') {
 }
 
 function showLiveToast(text) {
+  if (typeof showToast === 'function') {
+    showToast(text);
+    return;
+  }
   let toast = document.getElementById('live-toast');
   if (!toast) {
     toast = document.createElement('div');
@@ -177,7 +221,7 @@ function showLiveToast(text) {
     toast.style.position = 'fixed';
     toast.style.bottom = '24px';
     toast.style.right = '24px';
-    toast.style.backgroundColor = '#10b981';
+    toast.style.backgroundColor = '#10B981';
     toast.style.color = '#ffffff';
     toast.style.padding = '12px 20px';
     toast.style.borderRadius = '8px';
@@ -200,6 +244,57 @@ function showLiveToast(text) {
   }, 3000);
 }
 
+function runCytoscapeLayout(layoutName = 'cose') {
+  if (!cy) return;
+
+  let options = {
+    name: layoutName,
+    fit: true,
+    padding: 40,
+    animate: true,
+    animationDuration: 500,
+  };
+
+  if (layoutName === 'cose') {
+    options = {
+      ...options,
+      idealEdgeLength: 140,
+      nodeOverlap: 30,
+      refresh: 20,
+      randomize: false,
+      componentSpacing: 120,
+      nodeRepulsion: 500000,
+      edgeElasticity: 100,
+      nestingFactor: 5,
+      gravity: 80,
+      numIter: 1000,
+      initialTemp: 200,
+      coolingFactor: 0.95,
+      minTemp: 1.0,
+    };
+  } else if (layoutName === 'breadthfirst') {
+    options = {
+      ...options,
+      directed: true,
+      spacingFactor: 1.5,
+      circle: false,
+    };
+  } else if (layoutName === 'concentric') {
+    options = {
+      ...options,
+      concentric: function(node) {
+        const type = node.data('type');
+        if (type === 'Error') return 3;
+        if (type === 'RootCause') return 2;
+        return 1;
+      },
+      levelWidth: () => 1,
+    };
+  }
+
+  const layout = cy.layout(options);
+  layout.run();
+}
 
 async function loadGraphData(sessionId = 'universal') {
   const container = document.getElementById('cy');
@@ -226,25 +321,7 @@ async function loadGraphData(sessionId = 'universal') {
   if (cy) {
     cy.elements().remove();
     cy.add(elements);
-    const layout = cy.layout({
-      name: 'cose',
-      idealEdgeLength: 140,
-      nodeOverlap: 30,
-      refresh: 20,
-      fit: true,
-      padding: 40,
-      randomize: false,
-      componentSpacing: 120,
-      nodeRepulsion: 500000,
-      edgeElasticity: 100,
-      nestingFactor: 5,
-      gravity: 80,
-      numIter: 1000,
-      initialTemp: 200,
-      coolingFactor: 0.95,
-      minTemp: 1.0
-    });
-    layout.run();
+    runCytoscapeLayout(currentLayoutName);
     return;
   }
 
@@ -288,7 +365,7 @@ async function loadGraphData(sessionId = 'universal') {
     }
   });
 
-  // Setup search box - Highlights matching nodes WITHOUT changing zoom or camera position
+  // Setup search box - Highlights matching nodes without disorienting zoom jumps
   const searchInput = document.getElementById('graph-search');
   if (searchInput) {
     const handleSearch = () => {
@@ -307,7 +384,6 @@ async function loadGraphData(sessionId = 'universal') {
         });
         matched.removeClass('dimmed').addClass('highlighted');
         matched.connectedEdges().removeClass('dimmed').addClass('highlighted');
-        // Do NOT zoom or animate camera - keep current viewport intact
       });
     };
 
@@ -322,36 +398,37 @@ async function loadGraphData(sessionId = 'universal') {
 }
 
 function getCytoscapeStyles(isDark = false) {
-  const edgeLineColor = isDark ? '#94A3B8' : '#000000';
-  const edgeArrowColor = isDark ? '#94A3B8' : '#000000';
-  const edgeTextColor = isDark ? '#F8FAFC' : '#000000';
-  const edgeBgColor = isDark ? '#151D2F' : '#FFFFFF';
-  const edgeBorderColor = isDark ? '#475569' : '#000000';
-  const shadowColor = isDark ? '#020617' : '#000000';
+  const edgeLineColor = isDark ? '#94A3B8' : '#0F172A';
+  const edgeArrowColor = isDark ? '#94A3B8' : '#0F172A';
+  const edgeTextColor = isDark ? '#F8FAFC' : '#0F172A';
+  const edgeBgColor = isDark ? '#0F172A' : '#FFFFFF';
+  const edgeBorderColor = isDark ? '#334155' : '#0F172A';
+  const shadowColor = isDark ? '#000000' : '#0F172A';
+  const nodeBorderColor = isDark ? '#334155' : '#0F172A';
 
   return [
     {
       selector: 'node',
       style: {
         'shape': 'round-rectangle',
-        'width': 136,
-        'height': 38,
+        'width': 142,
+        'height': 40,
         'background-color': ele => NODE_COLORS[ele.data('type')] || '#E2E8F0',
-        'border-width': 2.5,
-        'border-color': '#000000',
+        'border-width': 2,
+        'border-color': nodeBorderColor,
         'label': 'data(short_label)',
         'color': '#000000',
-        'font-family': 'Plus Jakarta Sans, Inter, -apple-system, sans-serif',
-        'font-size': '11px',
+        'font-family': 'Plus Jakarta Sans, Inter, sans-serif',
+        'font-size': '11.5px',
         'font-weight': '800',
         'text-valign': 'center',
         'text-halign': 'center',
         'text-wrap': 'ellipsis',
-        'text-max-width': '122px',
+        'text-max-width': '126px',
         'shadow-blur': 0,
         'shadow-color': shadowColor,
-        'shadow-offset-x': 3.5,
-        'shadow-offset-y': 3.5,
+        'shadow-offset-x': 3,
+        'shadow-offset-y': 3,
         'shadow-opacity': 1,
         'transition-property': 'background-color, border-color, width, height, opacity, shadow-offset-x, shadow-offset-y',
         'transition-duration': '0.15s'
@@ -373,7 +450,7 @@ function getCytoscapeStyles(isDark = false) {
         'text-margin-y': -8,
         'text-background-color': edgeBgColor,
         'text-background-opacity': 0.95,
-        'text-background-padding': '2.5px',
+        'text-background-padding': '3px',
         'text-background-shape': 'roundrectangle',
         'text-border-width': 1,
         'text-border-color': edgeBorderColor,
@@ -387,21 +464,21 @@ function getCytoscapeStyles(isDark = false) {
     {
       selector: 'node:selected',
       style: {
-        'border-width': 3.5,
-        'border-color': '#000000',
-        'shadow-blur': 0,
-        'shadow-color': shadowColor,
-        'shadow-offset-x': 5,
-        'shadow-offset-y': 5,
+        'border-width': 3,
+        'border-color': isDark ? '#38BDF8' : '#000000',
+        'shadow-blur': 4,
+        'shadow-color': isDark ? '#38BDF8' : '#000000',
+        'shadow-offset-x': 4,
+        'shadow-offset-y': 4,
         'shadow-opacity': 1
       }
     },
     {
       selector: '.highlighted',
       style: {
-        'border-width': 4,
+        'border-width': 3.5,
         'border-color': isDark ? '#38BDF8' : '#000000',
-        'shadow-blur': isDark ? 8 : 0,
+        'shadow-blur': isDark ? 10 : 0,
         'shadow-color': isDark ? '#38BDF8' : '#000000',
         'shadow-offset-x': isDark ? 0 : 5,
         'shadow-offset-y': isDark ? 0 : 5,
@@ -419,8 +496,8 @@ function getCytoscapeStyles(isDark = false) {
     {
       selector: 'edge.highlighted',
       style: {
-        'line-color': '#FF5B5B',
-        'target-arrow-color': '#FF5B5B',
+        'line-color': '#EF4444',
+        'target-arrow-color': '#EF4444',
         'width': 4,
         'opacity': 1
       }
@@ -509,12 +586,12 @@ function updateGraphFiltering() {
 }
 
 function renderGraphMetrics(graphData) {
-  const visibleNodes = graphData.nodes.filter(n => activeTypeFilters.has(n.type)).length;
+  const visibleNodes = (graphData.nodes || []).filter(n => activeTypeFilters.has(n.type)).length;
   const countEl = document.getElementById('stat-node-count');
-  if (countEl) countEl.innerText = `${visibleNodes} / ${graphData.total_nodes}`;
+  if (countEl) countEl.innerText = `${visibleNodes} / ${graphData.total_nodes || (graphData.nodes || []).length}`;
 
   const edgeCountEl = document.getElementById('stat-edge-count');
-  if (edgeCountEl) edgeCountEl.innerText = `${graphData.total_edges}`;
+  if (edgeCountEl) edgeCountEl.innerText = `${graphData.total_edges || (graphData.edges || []).length}`;
 }
 
 function highlightCausalChain(node) {
@@ -533,6 +610,32 @@ function resetGraphView() {
     cy.elements().removeClass('dimmed highlighted');
     const searchInput = document.getElementById('graph-search');
     if (searchInput) searchInput.value = '';
+    if (typeof showToast === 'function') {
+      showToast('Graph view reset & fitted to canvas');
+    }
+  }
+}
+
+function exportGraphPng() {
+  if (!cy) return;
+  try {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const png64 = cy.png({
+      full: true,
+      scale: 2,
+      bg: isDark ? '#080C14' : '#FFFFFF',
+    });
+    const a = document.createElement('a');
+    a.href = png64;
+    a.download = `causaldebug_graph_${new Date().toISOString().slice(0, 10)}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    if (typeof showToast === 'function') {
+      showToast('📷 High-res graph snapshot exported!');
+    }
+  } catch (err) {
+    console.error('Failed to export graph PNG:', err);
   }
 }
 
@@ -547,4 +650,3 @@ window.addEventListener('resize', () => {
     }
   }, 100);
 });
-

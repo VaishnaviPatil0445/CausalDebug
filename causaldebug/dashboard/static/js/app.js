@@ -1,6 +1,6 @@
 /**
  * CausalDebug Main Application Controller
- * Manages Tab Navigation, Slide-Out Drawer, 5-Factor Simulator, Analytics, and Events.
+ * Manages Tab Navigation, Slide-Out Drawer, 5-Factor Simulator, Analytics, Session Evaluation, and Events.
  */
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -12,6 +12,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initSessionEvaluation();
   initEvents();
   checkHealth();
+  initGlobalShortcuts();
 
   // Initialize graph
   if (typeof initKnowledgeGraph === 'function') {
@@ -20,7 +21,30 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 /* -------------------------------------------------------------------------- */
-/* Theme Toggle (Dark / Light NeoBrutalist Mode)                              */
+/* Floating Toast Notification System                                         */
+/* -------------------------------------------------------------------------- */
+
+function showToast(message, duration = 3000) {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+
+  const toast = document.createElement('div');
+  toast.className = 'toast';
+  toast.innerHTML = `<span>🧠</span> <span>${escapeHtml(message)}</span>`;
+
+  container.appendChild(toast);
+
+  setTimeout(() => {
+    toast.style.opacity = '0';
+    toast.style.transform = 'translateY(10px)';
+    setTimeout(() => {
+      if (toast.parentElement) toast.parentElement.removeChild(toast);
+    }, 300);
+  }, duration);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Theme Toggle (Dark / Light Mode)                                           */
 /* -------------------------------------------------------------------------- */
 
 function initThemeToggle() {
@@ -38,6 +62,7 @@ function initThemeToggle() {
     toggleBtn.addEventListener('click', () => {
       const currentlyDark = document.documentElement.getAttribute('data-theme') === 'dark';
       applyTheme(!currentlyDark);
+      showToast(`Switched to ${!currentlyDark ? 'Dark' : 'Light'} Mode`);
     });
   }
 
@@ -69,23 +94,55 @@ function initTabs() {
   tabButtons.forEach(btn => {
     btn.addEventListener('click', () => {
       const targetId = btn.getAttribute('data-tab');
-      tabButtons.forEach(b => b.classList.remove('active'));
-      document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-
-      btn.classList.add('active');
-      const targetContent = document.getElementById(targetId);
-      if (targetContent) {
-        targetContent.classList.add('active');
-      }
-
-      // If returning to graph tab, resize and fit Cytoscape viewport
-      if (targetId === 'tab-graph' && window.cy) {
-        setTimeout(() => {
-          window.cy.resize();
-          window.cy.fit(40);
-        }, 50);
-      }
+      switchTab(targetId);
     });
+  });
+}
+
+function switchTab(targetId) {
+  const tabButtons = document.querySelectorAll('.tab-btn');
+  tabButtons.forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+
+  const activeBtn = Array.from(tabButtons).find(b => b.getAttribute('data-tab') === targetId);
+  if (activeBtn) activeBtn.classList.add('active');
+
+  const targetContent = document.getElementById(targetId);
+  if (targetContent) {
+    targetContent.classList.add('active');
+  }
+
+  // If returning to graph tab, resize and fit Cytoscape viewport
+  if (targetId === 'tab-graph' && window.cy) {
+    setTimeout(() => {
+      window.cy.resize();
+      window.cy.fit(40);
+    }, 50);
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Global Keyboard Shortcuts                                                  */
+/* -------------------------------------------------------------------------- */
+
+function initGlobalShortcuts() {
+  document.addEventListener('keydown', (e) => {
+    // Pressing '/' focuses graph search unless already inside an input/textarea
+    if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
+      e.preventDefault();
+      switchTab('tab-graph');
+      const searchBox = document.getElementById('graph-search');
+      if (searchBox) {
+        searchBox.focus();
+        searchBox.select();
+      }
+    }
+    // Escape closes drawer or deep dive panel
+    if (e.key === 'Escape') {
+      closeNodeDrawer();
+      const ddPanel = document.getElementById('session-deep-dive-panel');
+      if (ddPanel) ddPanel.style.display = 'none';
+    }
   });
 }
 
@@ -98,10 +155,6 @@ function initDrawer() {
   if (closeBtn) {
     closeBtn.addEventListener('click', closeNodeDrawer);
   }
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeNodeDrawer();
-  });
 }
 
 async function openNodeDrawer(node) {
@@ -119,7 +172,7 @@ async function openNodeDrawer(node) {
   if (typeEl) {
     typeEl.innerText = node.type;
     typeEl.className = 'drawer-node-type-badge';
-    typeEl.style.backgroundColor = NODE_COLORS[node.type] || '#FFDE59';
+    typeEl.style.backgroundColor = NODE_COLORS[node.type] || '#FACC15';
     typeEl.style.color = '#000000';
   }
 
@@ -133,21 +186,21 @@ async function openNodeDrawer(node) {
       <div class="drawer-meta-box">
         <div style="font-size: 13.5px; line-height: 1.9;">
           <div><strong style="color: var(--text-main);">Entity ID:</strong> <code>${fullNode.id}</code></div>
-          <div><strong style="color: var(--text-main);">Entity Type:</strong> <span class="drawer-node-type-badge" style="background-color: ${NODE_COLORS[fullNode.type] || '#FFDE59'}; color: #000;">${fullNode.type}</span></div>
-          <div><strong style="color: var(--text-main);">Session ID:</strong> <code>${data.session_id || 'default'}</code></div>
-          <div><strong style="color: var(--text-main);">Embedding:</strong> ${fullNode.has_embedding ? '✅ 384-dim float32 vector' : 'None'}</div>
+          <div><strong style="color: var(--text-main);">Entity Type:</strong> <span class="drawer-node-type-badge" style="background-color: ${NODE_COLORS[fullNode.type] || '#FACC15'}; color: #000;">${fullNode.type}</span></div>
+          <div><strong style="color: var(--text-main);">Session Scope:</strong> <code>${data.session_id || 'universal'}</code></div>
+          <div><strong style="color: var(--text-main);">Vector Embed:</strong> ${fullNode.has_embedding ? '✅ 384-dim all-MiniLM-L6-v2 vector' : 'None'}</div>
         </div>
       </div>
     `;
 
     if (fullNode.connected_edges && fullNode.connected_edges.length > 0) {
-      metaHtml += `<div style="font-size: 13px; margin-top: 12px; margin-bottom: 16px;">
-        <strong style="color: var(--text-main); font-size: 13.5px;">Connected Causal Edges:</strong>
-        <ul style="margin-left: 20px; margin-top: 8px;">
+      metaHtml += `<div style="font-size: 13px; margin-top: 14px; margin-bottom: 16px;">
+        <strong style="color: var(--text-main); font-size: 13.5px; display: block; margin-bottom: 8px;">Connected Causal Edges:</strong>
+        <ul style="list-style: none; display: flex; flex-direction: column; gap: 6px;">
           ${fullNode.connected_edges.map(e => `
-            <li style="margin-bottom: 6px;">
+            <li style="display: flex; align-items: center; gap: 8px; font-size: 12.5px;">
               <span style="color: var(--text-main); font-weight: 800;">${e.direction === 'outgoing' ? '➔' : '⬅'}</span> 
-              <span style="font-weight: 800; color: #000; background: var(--color-cyan); padding: 1px 6px; border-radius: 4px; border: 1px solid #000; box-shadow: 1px 1px 0 #000;">${e.relation}</span>: 
+              <span style="font-weight: 800; color: #000; background: var(--color-cyan); padding: 1px 7px; border-radius: 4px; border: 1px solid #000; font-size: 11px;">${e.relation}</span>
               <code style="font-weight: 700;">${e.direction === 'outgoing' ? e.target : e.source}</code>
             </li>
           `).join('')}
@@ -161,17 +214,20 @@ async function openNodeDrawer(node) {
     if (codeContainer) {
       if (data.diff) {
         codeContainer.innerHTML = `
-          <div style="font-size: 12px; font-weight: 700; color: var(--color-fix); margin-bottom: 4px;">EXACT CODE PATCH DIFF:</div>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <div style="font-size: 12px; font-weight: 800; color: var(--color-fix);">EXACT CODE PATCH DIFF:</div>
+            <button class="action-btn" style="padding: 2px 8px; font-size: 11px;" onclick="copySnippetToClipboard('${escapeJs(data.diff)}')">📋 Copy</button>
+          </div>
           <div class="code-block">${formatDiffSnippet(data.diff)}</div>
         `;
       } else if (data.stack_trace || data.signature) {
         codeContainer.innerHTML = `
-          <div style="font-size: 12px; font-weight: 700; color: var(--color-error); margin-bottom: 4px;">ERROR TRACEBACK:</div>
+          <div style="font-size: 12px; font-weight: 800; color: var(--color-error); margin-bottom: 6px;">ERROR TRACEBACK:</div>
           <div class="code-block">${escapeHtml(data.stack_trace || data.signature)}</div>
         `;
       } else if (data.description) {
         codeContainer.innerHTML = `
-          <div style="font-size: 12px; font-weight: 700; color: var(--color-rootcause); margin-bottom: 4px;">ROOT CAUSE EXPLANATION:</div>
+          <div style="font-size: 12px; font-weight: 800; color: var(--color-rootcause); margin-bottom: 6px;">ROOT CAUSE EXPLANATION:</div>
           <div class="code-block">${escapeHtml(data.description)}</div>
         `;
       } else {
@@ -206,6 +262,18 @@ function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, m => map[m]);
 }
 
+function escapeJs(text) {
+  return String(text).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '');
+}
+
+function copySnippetToClipboard(text) {
+  navigator.clipboard.writeText(text).then(() => {
+    showToast('Code snippet copied to clipboard! ✅');
+  }).catch(() => {
+    showToast('Unable to copy code to clipboard');
+  });
+}
+
 /* -------------------------------------------------------------------------- */
 /* Tab 2: 5-Factor Scoring Simulator                                          */
 /* -------------------------------------------------------------------------- */
@@ -220,6 +288,7 @@ function initSimulator() {
     if (el && badge) {
       el.addEventListener('input', (e) => {
         badge.innerText = parseFloat(e.target.value).toFixed(2);
+        updateFormulaDisplay();
         debounceRunSimulation();
       });
     }
@@ -230,8 +299,49 @@ function initSimulator() {
     queryInput.addEventListener('input', debounceRunSimulation);
   }
 
+  updateFormulaDisplay();
   // Run initial simulation
   runSimulation();
+}
+
+function applyPresetWeights(sim, rec, freq, cooc, struct) {
+  const setSlider = (key, val) => {
+    const el = document.getElementById(`weight-${key}`);
+    const badge = document.getElementById(`val-${key}`);
+    if (el) el.value = val;
+    if (badge) badge.innerText = parseFloat(val).toFixed(2);
+  };
+
+  setSlider('sim', sim);
+  setSlider('rec', rec);
+  setSlider('freq', freq);
+  setSlider('cooc', cooc);
+  setSlider('struct', struct);
+
+  updateFormulaDisplay();
+  debounceRunSimulation();
+  showToast(`Weights preset applied: Sim=${sim}, Struct=${struct}`);
+}
+
+function updateFormulaDisplay() {
+  const sim = parseFloat(document.getElementById('weight-sim')?.value || 0.35);
+  const rec = parseFloat(document.getElementById('weight-rec')?.value || 0.20);
+  const freq = parseFloat(document.getElementById('weight-freq')?.value || 0.15);
+  const cooc = parseFloat(document.getElementById('weight-cooc')?.value || 0.15);
+  const struct = parseFloat(document.getElementById('weight-struct')?.value || 0.15);
+
+  const totalSum = (sim + rec + freq + cooc + struct).toFixed(2);
+  const formulaLine = document.getElementById('formula-math-display');
+  const sumCheck = document.getElementById('formula-sum-check');
+
+  if (formulaLine) {
+    formulaLine.innerHTML = `S = <strong style="color:var(--color-cyan);">${sim.toFixed(2)}</strong>·S_sim + <strong style="color:var(--color-mint);">${rec.toFixed(2)}</strong>·S_rec + <strong style="color:var(--color-orange);">${freq.toFixed(2)}</strong>·S_hist + <strong style="color:var(--color-purple);">${cooc.toFixed(2)}</strong>·S_cooc + <strong style="color:var(--color-coral);">${struct.toFixed(2)}</strong>·S_struct`;
+  }
+
+  if (sumCheck) {
+    const isExact = Math.abs(parseFloat(totalSum) - 1.0) < 0.01;
+    sumCheck.innerHTML = `Total Weight Sum: <span style="color: ${isExact ? 'var(--color-mint)' : 'var(--color-coral)'}; font-weight: 900;">${totalSum}</span> ${isExact ? '(Normalized)' : '(Will be auto-normalized)'}`;
+  }
 }
 
 function debounceRunSimulation() {
@@ -329,7 +439,7 @@ function renderAnalyticsCharts(tasks) {
           <div>
             <div style="font-size: 13px; font-weight: 800; margin-bottom: 6px; display: flex; justify-content: space-between;">
               <span style="color: var(--text-main);">${t.instance_id}</span>
-              <span><span style="background: var(--color-mint); color: #000; padding: 2px 6px; border-radius: 4px; border: 1px solid #000; box-shadow: 1px 1px 0 #000; margin-right: 6px;">Causal: ${t.causal_tokens} tok</span> <span style="background: var(--color-coral); color: #000; padding: 2px 6px; border-radius: 4px; border: 1px solid #000; box-shadow: 1px 1px 0 #000;">Baseline: ${t.baseline_tokens} tok</span></span>
+              <span><span style="background: var(--color-mint); color: #000; padding: 2px 6px; border-radius: 4px; border: 1px solid #000; font-weight: 800; margin-right: 6px;">Causal: ${t.causal_tokens} tok</span> <span style="background: var(--color-coral); color: #000; padding: 2px 6px; border-radius: 4px; border: 1px solid #000; font-weight: 800;">Baseline: ${t.baseline_tokens} tok</span></span>
             </div>
             <div class="neo-bar-track">
               <div style="width: ${(t.causal_tokens / Math.max(t.baseline_tokens, 1) * 50)}%; background: var(--color-mint); border-right: 2px solid #000;" title="CausalDebug"></div>
@@ -347,7 +457,7 @@ function renderAnalyticsCharts(tasks) {
           <div>
             <div style="font-size: 13px; font-weight: 800; margin-bottom: 6px; display: flex; justify-content: space-between;">
               <span style="color: var(--text-main);">${t.instance_id}</span>
-              <span><span style="background: var(--color-cyan); color: #000; padding: 2px 6px; border-radius: 4px; border: 1px solid #000; box-shadow: 1px 1px 0 #000; margin-right: 6px;">Causal: ${t.causal_time}s</span> <span style="background: var(--color-coral); color: #000; padding: 2px 6px; border-radius: 4px; border: 1px solid #000; box-shadow: 1px 1px 0 #000;">Baseline: ${t.baseline_time}s</span></span>
+              <span><span style="background: var(--color-cyan); color: #000; padding: 2px 6px; border-radius: 4px; border: 1px solid #000; font-weight: 800; margin-right: 6px;">Causal: ${t.causal_time}s</span> <span style="background: var(--color-coral); color: #000; padding: 2px 6px; border-radius: 4px; border: 1px solid #000; font-weight: 800;">Baseline: ${t.baseline_time}s</span></span>
             </div>
             <div class="neo-bar-track">
               <div style="width: ${(t.causal_time / Math.max(t.baseline_time, 1) * 50)}%; background: var(--color-cyan); border-right: 2px solid #000;" title="CausalDebug"></div>
@@ -568,10 +678,10 @@ function renderEvalCharts(sessions) {
                 </span>
               </div>
               <div style="display: flex; flex-direction: column; gap: 3px;">
-                <div class="neo-bar-track" style="height: 12px; background: #F3F4F6;">
+                <div class="neo-bar-track" style="height: 12px; background: var(--bg-card-alt);">
                   <div style="width: ${cWidth}%; background: var(--color-mint); border-right: 2px solid #000;" title="CausalDebug: ${s.causal_tokens} tokens"></div>
                 </div>
-                <div class="neo-bar-track" style="height: 12px; background: #F3F4F6;">
+                <div class="neo-bar-track" style="height: 12px; background: var(--bg-card-alt);">
                   <div style="width: ${bWidth}%; background: var(--color-coral); border-right: 2px solid #000;" title="Baseline: ${s.baseline_tokens} tokens"></div>
                 </div>
               </div>
@@ -603,10 +713,10 @@ function renderEvalCharts(sessions) {
                 </span>
               </div>
               <div style="display: flex; flex-direction: column; gap: 3px;">
-                <div class="neo-bar-track" style="height: 12px; background: #F3F4F6;">
+                <div class="neo-bar-track" style="height: 12px; background: var(--bg-card-alt);">
                   <div style="width: ${cWidth}%; background: var(--color-cyan); border-right: 2px solid #000;" title="CausalDebug: ${s.causal_latency}s"></div>
                 </div>
-                <div class="neo-bar-track" style="height: 12px; background: #F3F4F6;">
+                <div class="neo-bar-track" style="height: 12px; background: var(--bg-card-alt);">
                   <div style="width: ${bWidth}%; background: var(--color-coral); border-right: 2px solid #000;" title="Baseline: ${s.baseline_latency}s"></div>
                 </div>
               </div>
@@ -667,7 +777,7 @@ function renderEvalTable(sessions) {
           <div style="font-size: 11px; color: var(--text-dim);">-${s.context_reduction_pct}% reduction</div>
         </td>
         <td style="font-weight: 800; color: var(--text-main); text-align: center;">
-          <span style="background: #F3F4F6; padding: 2px 7px; border-radius: 4px; border: 1px solid #000; font-size: 12px;">${s.causal_turns} turn</span>
+          <span style="background: var(--bg-card-alt); padding: 2px 7px; border-radius: 4px; border: 1px solid var(--border-color); font-size: 12px;">${s.causal_turns} turn</span>
         </td>
         <td>
           <span style="font-weight: 800; color: #059669; background: #D1FAE5; padding: 2px 7px; border-radius: 4px; border: 1px solid #059669; font-size: 11px;">✅ Passed</span>
@@ -681,6 +791,8 @@ function renderEvalTable(sessions) {
     `;
   }).join('');
 }
+
+let activeDeepDiveDiffText = '';
 
 function inspectSessionDeepDive(sessionId) {
   if (!evalDataCache || !evalDataCache.sessions) return;
@@ -738,6 +850,7 @@ function inspectSessionDeepDive(sessionId) {
   }
 
   // Diff
+  activeDeepDiveDiffText = s.diff || '';
   const diffEl = document.getElementById('dd-diff-container');
   if (diffEl) {
     if (s.diff && s.diff.trim()) {
@@ -755,6 +868,15 @@ function inspectSessionDeepDive(sessionId) {
   // Show and smoothly scroll into view
   panel.style.display = 'block';
   panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  showToast(`Deep Dive active: ${s.display_name || s.session_id}`);
+}
+
+function copyDeepDiveDiff() {
+  if (!activeDeepDiveDiffText) {
+    showToast('No active code patch to copy');
+    return;
+  }
+  copySnippetToClipboard(activeDeepDiveDiffText);
 }
 
 function exportEvaluationJson() {
@@ -771,43 +893,67 @@ function exportEvaluationJson() {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+  showToast('📥 Evaluation telemetry JSON exported!');
 }
 
 /* -------------------------------------------------------------------------- */
 /* Tab 5: Live Event Stream Tailer                                            */
 /* -------------------------------------------------------------------------- */
 
+let cachedEventsList = [];
+
 async function initEvents() {
-  const tailer = document.getElementById('event-stream-container');
+  const tailer = document.getElementById('event-entries-wrapper');
   if (!tailer) return;
 
   try {
     const res = await fetch('/api/events?limit=40');
     const data = await res.json();
-    if (data.events && data.events.length > 0) {
-      tailer.innerHTML = data.events.map(ev => {
-        const rawType = (ev.event_type || ev.type || 'EVENT').toLowerCase();
-        let typeClass = 'event-type-commit';
-        if (rawType.includes('error') || rawType.includes('fail')) {
-          typeClass = 'event-type-error';
-        } else if (rawType.includes('fix') || rawType.includes('edit')) {
-          typeClass = 'event-type-fix';
-        }
-        return `
-          <div class="event-entry">
-            <span class="event-timestamp">[${ev.timestamp || 'N/A'}]</span>
-            <span class="${typeClass}">[${rawType.toUpperCase()}]</span> 
-            <span>Session: <code>${ev.session_id || 'default'}</code></span> - 
-            <span>${escapeHtml(JSON.stringify(ev.payload || {}))}</span>
-          </div>
-        `;
-      }).join('');
-    } else {
-      tailer.innerHTML = '<div style="color: #64748b; padding: 20px;">No events in events.jsonl yet. Run an OpenCode session to stream events here!</div>';
-    }
+    cachedEventsList = data.events || [];
+    renderEventEntries(cachedEventsList);
   } catch (err) {
     console.error('Failed to load events:', err);
   }
+}
+
+function renderEventEntries(events) {
+  const tailer = document.getElementById('event-entries-wrapper');
+  if (!tailer) return;
+
+  if (events && events.length > 0) {
+    tailer.innerHTML = events.map(ev => {
+      const rawType = (ev.event_type || ev.type || 'EVENT').toLowerCase();
+      let typeClass = 'event-type-commit';
+      if (rawType.includes('error') || rawType.includes('fail')) {
+        typeClass = 'event-type-error';
+      } else if (rawType.includes('fix') || rawType.includes('edit')) {
+        typeClass = 'event-type-fix';
+      }
+      return `
+        <div class="event-entry">
+          <span class="event-timestamp">[${ev.timestamp || 'N/A'}]</span>
+          <span class="${typeClass}">[${rawType.toUpperCase()}]</span> 
+          <span>Session: <code>${ev.session_id || 'default'}</code></span> - 
+          <span>${escapeHtml(JSON.stringify(ev.payload || {}))}</span>
+        </div>
+      `;
+    }).join('');
+  } else {
+    tailer.innerHTML = '<div style="color: #64748b; padding: 20px;">No events in events.jsonl yet. Run an OpenCode session to stream events here!</div>';
+  }
+}
+
+function filterEvents(query) {
+  const q = (query || '').toLowerCase().trim();
+  if (!q) {
+    renderEventEntries(cachedEventsList);
+    return;
+  }
+  const filtered = cachedEventsList.filter(ev => {
+    const text = JSON.stringify(ev).toLowerCase();
+    return text.includes(q);
+  });
+  renderEventEntries(filtered);
 }
 
 /* -------------------------------------------------------------------------- */
