@@ -35,5 +35,5 @@ def score(rc_id: str, store: GraphStore, error_sig: str | None = None) -> float:
         "(SELECT rc_id, SUM(count) AS total FROM cooccurrence GROUP BY rc_id)"
     ).fetchone()[0] or 1
     max_count = max(max_count, 1)
-
-    return math.log1p(count) / math.log1p(max_count + 2)
+    raw_score = math.log1p(count) / math.log1p(max(count, max_count) + 2)
+    return min(1.0, max(0.0, raw_score))
