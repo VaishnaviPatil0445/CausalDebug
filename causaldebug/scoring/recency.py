@@ -20,7 +20,7 @@ def score(rc_id: str, store: GraphStore) -> float:
     row = store._con.execute(
         """SELECT e.timestamp FROM errors e
            JOIN edges ed ON ed.src_id = e.error_id
-           WHERE ed.dst_id=? AND ed.relation='ERROR_HAS_ROOT_CAUSE'
+           WHERE ed.dst_id=? AND (ed.relation='CAUSED_BY' OR ed.relation='ERROR_HAS_ROOT_CAUSE')
            ORDER BY e.timestamp DESC LIMIT 1""",
         (rc_id,)
     ).fetchone()

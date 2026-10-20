@@ -356,11 +356,17 @@ def run_scoring_simulator(req: RankRequest):
 
     weights = req.weights or {"sim": 0.35, "rec": 0.20, "freq": 0.15, "hist": 0.15, "cooc": 0.15, "struct": 0.15}
 
+    # Extract clean error signature from query string for signature-sensitive scoring
+    query_line = req.query.strip().splitlines()[0] if req.query.strip() else ""
+    error_sig = query_line.split(":")[0].strip() if ":" in query_line else query_line
+
+    struct_weights = {"struct": 1.0, "hist": 0.0, "rec": 0.0, "cooc": 0.0, "sim": 0.0}
+
     store = GraphStore(db_path)
     try:
         res_full = rank_module.rank(
             query_text=req.query,
-            error_sig="default",
+            error_sig=error_sig,
             store=store,
             weights=weights,
             top_k=req.top_k,
@@ -368,9 +374,9 @@ def run_scoring_simulator(req: RankRequest):
         )
         res_struct = rank_module.rank(
             query_text=req.query,
-            error_sig="default",
+            error_sig=error_sig,
             store=store,
-            weights=weights,
+            weights=struct_weights,
             top_k=req.top_k,
             ablation_mode="structural_only",
         )
