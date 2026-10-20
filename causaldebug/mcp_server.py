@@ -49,6 +49,7 @@ from causaldebug import config
 from causaldebug.graph.store import GraphStore
 from causaldebug.scoring import rank as rank_module
 from causaldebug.graph.update import GraphUpdater
+from causaldebug.api import _log_event
 
 # Autonomous Agent System Prompt & Guidance for CausalDebug MCP Server
 SERVER_INSTRUCTIONS = """
@@ -129,6 +130,11 @@ def get_graph_summary(session_id: str = "") -> str:
     Args:
         session_id: (Optional) Agent session identifier to inspect specific session memory.
     """
+    _log_event(
+        event_type="tool_call",
+        session_id=session_id or "universal",
+        payload={"tool": "get_graph_summary", "action": "inspected_graph_metrics"}
+    )
     store = GraphStore()
     try:
         is_sess = bool(session_id and session_id.lower() not in ("all", "universal"))
@@ -306,6 +312,11 @@ def list_sessions() -> str:
     List all historical and active debugging sessions stored in CausalDebug,
     along with counts of nodes, fixes, and errors created in each session.
     """
+    _log_event(
+        event_type="tool_call",
+        session_id="universal",
+        payload={"tool": "list_sessions", "action": "queried_active_sessions"}
+    )
     from causaldebug.api import CausalAgent
     agent = CausalAgent()
     try:
@@ -500,6 +511,11 @@ def search_graph_nodes(node_type: str = "All", session_id: str = "") -> str:
         node_type: Filter by node type ('All', 'RootCause', 'Error', 'File', 'Fix', 'Commit', 'Session').
         session_id: (Optional) Filter nodes created within a specific session.
     """
+    _log_event(
+        event_type="tool_call",
+        session_id=session_id or "universal",
+        payload={"tool": "search_graph_nodes", "node_type": node_type}
+    )
     store = GraphStore()
     try:
         is_sess = bool(session_id and session_id.lower() not in ("all", "universal"))
@@ -587,6 +603,11 @@ def run_edge_case_tests(suite: str = "edge_cases") -> str:
     Args:
         suite: 'edge_cases' (fast 1.5s run covering scoring & store edge cases) or 'all' (full suite).
     """
+    _log_event(
+        event_type="tool_call",
+        session_id="universal",
+        payload={"tool": "run_edge_case_tests", "suite": suite}
+    )
     python_exe = sys.executable
     if suite.lower() == "all":
         cmd = [python_exe, "-m", "pytest", "-v", "-s", "tests/test_edge_cases.py", "tests/test_injection.py"]
